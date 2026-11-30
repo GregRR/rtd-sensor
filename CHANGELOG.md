@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Fixed
+
+* Conformance release verification and bundling now reject symlinked payloads, symlinked directories, and a symlinked manifest, and require every payload to be a regular file inside the release tree. The bundle is written from exactly the bytes that were verified.
+* Conformance release verification now validates the manifest structure (required/unexpected fields, artifact type, format version, entry digests and sizes), rejects self-reference, and requires the listed files to match the canonical release payload set and the JSON files actually present, so an empty or incomplete manifest no longer passes `--check`.
+* Configurable RTD models (IEC 60751, custom Callendar–Van Dusen, polynomial, piecewise polynomial) now reject reference resistances whose scaled resistance or sensitivity is not finitely representable over the declared range, instead of returning `inf`/`0.0` or raising `ZeroDivisionError`. IEC models validate only over their declared (possibly narrowed) range.
+* Portable model loading now raises `InvalidPortableModelDefinitionError` instead of leaking `OverflowError` for JSON integers outside the binary64 range in `format_version`, scalar fields, and coefficient arrays.
+* Simulated readers now prevent deleting `rtd_type`, closing a path that let a reader's declared identity diverge from its cached generation model.
+* `NoisyTemperatureReader` now stores its temperature as a float, so float-convertible inputs such as `Decimal` work at read time.
+* `TemperatureSequenceReader.repeat` is now live configuration, matching `ResistanceSequenceReader`.
+
 ## 0.8.0 — 2026-08-28
 
 ### Added
