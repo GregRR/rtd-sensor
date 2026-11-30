@@ -110,18 +110,25 @@ def model_from_portable_definition(
         raise InvalidPortableModelDefinitionError(
             "Portable format_version must be an integer"
         )
-    numeric_format_version = float(format_version)
-    if (
-        not math.isfinite(numeric_format_version)
-        or not numeric_format_version.is_integer()
-    ):
-        raise InvalidPortableModelDefinitionError(
-            "Portable format_version must be an integer"
-        )
-    normalized_format_version = int(numeric_format_version)
+    if isinstance(format_version, int):
+        # Compare integers exactly; float() would overflow for huge JSON ints.
+        normalized_format_version = format_version
+    else:
+        if not math.isfinite(format_version) or not format_version.is_integer():
+            raise InvalidPortableModelDefinitionError(
+                "Portable format_version must be an integer"
+            )
+        normalized_format_version = int(format_version)
     if normalized_format_version != _PORTABLE_FORMAT_VERSION:
+        # Do not echo arbitrarily large integers: formatting them is costly
+        # and can itself raise ValueError beyond Python's int/str digit limit.
+        shown_version = (
+            format_version
+            if abs(normalized_format_version) < 10**6
+            else "<out-of-range integer>"
+        )
         raise InvalidPortableModelDefinitionError(
-            f"Unsupported portable format_version: {format_version}"
+            f"Unsupported portable format_version: {shown_version}"
         )
 
     model_kind = artifact["model_kind"]
@@ -398,14 +405,28 @@ def _require_exact_keys(
         )
 
 
-def _number(value: Mapping[str, object], key: str) -> float:
-    raw = value[key]
+def _json_number_to_binary64(raw: object, label: str) -> float:
+    """Convert one decoded JSON number to a finite binary64 float.
+
+    JSON integers may be arbitrarily large; values outside the binary64 range
+    are reported with the documented portable error rather than leaking
+    ``OverflowError`` from ``float()``.
+    """
     if isinstance(raw, bool) or not isinstance(raw, int | float):
-        raise InvalidPortableModelDefinitionError(f"{key} must be a JSON number")
-    converted = float(raw)
+        raise InvalidPortableModelDefinitionError(f"{label} must be a JSON number")
+    try:
+        converted = float(raw)
+    except OverflowError as error:
+        raise InvalidPortableModelDefinitionError(
+            f"{label} is outside the binary64 range"
+        ) from error
     if not math.isfinite(converted):
-        raise InvalidPortableModelDefinitionError(f"{key} must be finite")
+        raise InvalidPortableModelDefinitionError(f"{label} must be finite")
     return converted
+
+
+def _number(value: Mapping[str, object], key: str) -> float:
+    return _json_number_to_binary64(value[key], key)
 
 
 def _optional_number(value: Mapping[str, object], key: str) -> float | None:
@@ -420,14 +441,7 @@ def _number_sequence(value: Mapping[str, object], key: str) -> tuple[float, ...]
         raise InvalidPortableModelDefinitionError(f"{key} must be a JSON array")
     converted: list[float] = []
     for index, item in enumerate(raw):
-        if isinstance(item, bool) or not isinstance(item, int | float):
-            raise InvalidPortableModelDefinitionError(
-                f"{key}[{index}] must be a JSON number"
-            )
-        number = float(item)
-        if not math.isfinite(number):
-            raise InvalidPortableModelDefinitionError(f"{key}[{index}] must be finite")
-        converted.append(number)
+        converted.append(_json_number_to_binary64(item, f"{key}[{index}]"))
     return tuple(converted)
 
 

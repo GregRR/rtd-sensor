@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from types import MappingProxyType
 
 from . import _definitions
@@ -41,8 +41,13 @@ class RTDModel:
     reference_resistance_ohms: float
     curve: RTDCurve
     identity: str | None = None
+    # Temperature interval over which scaled outputs must be representable.
+    # Defaults to the curve's full range; wrappers that narrow the supported
+    # range (for example IEC 60751 models) pass their declared interval so a
+    # configuration that is safe over its declared domain is not rejected.
+    validation_range_c: InitVar[tuple[float, float] | None] = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, validation_range_c: tuple[float, float] | None) -> None:
         reference_resistance_ohms = _as_float(
             self.reference_resistance_ohms,
             name="Reference resistance",
@@ -59,6 +64,49 @@ class RTDModel:
             not self.identity or self.identity != self.identity.strip()
         ):
             raise ValueError("RTD model identity must be a non-empty, trimmed string")
+
+        if validation_range_c is None:
+            validation_range_c = (
+                self.curve.minimum_temperature_c,
+                self.curve.maximum_temperature_c,
+            )
+        self._validate_scaled_outputs(*validation_range_c)
+
+    def _validate_scaled_outputs(
+        self,
+        minimum_temperature_c: float,
+        maximum_temperature_c: float,
+    ) -> None:
+        """Reject reference resistances whose scaled outputs are unusable.
+
+        The reference resistance and normalized curve are each validated on
+        their own, but their product must also be representable: a finite,
+        strictly positive resistance at both range limits (the curve is
+        monotonic, so interior values lie between them) and a finite, strictly
+        positive sensitivity with a finite reciprocal at both limits.
+        """
+        for temperature_c in (minimum_temperature_c, maximum_temperature_c):
+            resistance = self.reference_resistance_ohms * self.curve.resistance_ratio(
+                temperature_c
+            )
+            if not math.isfinite(resistance) or resistance <= 0.0:
+                raise ValueError(
+                    "Reference resistance produces a resistance that is not a "
+                    "finite positive number within the model range"
+                )
+            normalized_slope = self.curve.resistance_ratio_slope(temperature_c)
+            if not (math.isfinite(normalized_slope) and normalized_slope > 0.0):
+                continue
+            sensitivity = self.reference_resistance_ohms * normalized_slope
+            if (
+                not math.isfinite(sensitivity)
+                or sensitivity <= 0.0
+                or not math.isfinite(1.0 / sensitivity)
+            ):
+                raise ValueError(
+                    "Reference resistance produces a sensitivity that is not "
+                    "finitely representable within the model range"
+                )
 
     @property
     def reference_temperature_c(self) -> float:
@@ -104,9 +152,13 @@ class RTDModel:
         temperature_c: float,
     ) -> float:
         """Return the exact local resistance sensitivity dR/dT."""
-        return self.reference_resistance_ohms * self.curve.resistance_ratio_slope(
-            temperature_c
-        )
+        slope = self.curve.resistance_ratio_slope(temperature_c)
+        sensitivity = self.reference_resistance_ohms * slope
+        if not math.isfinite(sensitivity):
+            raise ValueError(
+                f"Resistance sensitivity is not finitely representable for {self.name}"
+            )
+        return sensitivity
 
     def temperature_sensitivity_celsius_per_ohm(
         self,
@@ -116,7 +168,17 @@ class RTDModel:
         resistance_sensitivity = self.resistance_sensitivity_ohms_per_celsius(
             temperature_c
         )
-        return 1.0 / resistance_sensitivity
+        if resistance_sensitivity == 0.0:
+            raise ValueError(
+                f"Temperature sensitivity is undefined for {self.name} "
+                "where dR/dT is zero"
+            )
+        inverse_sensitivity = 1.0 / resistance_sensitivity
+        if not math.isfinite(inverse_sensitivity):
+            raise ValueError(
+                f"Temperature sensitivity is not finitely representable for {self.name}"
+            )
+        return inverse_sensitivity
 
     def _validate_resistance(self, resistance_ohms: float) -> None:
         if not math.isfinite(resistance_ohms):

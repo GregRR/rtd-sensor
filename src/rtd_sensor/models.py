@@ -111,6 +111,7 @@ class IEC60751RTDModel:
                 name=self.name,
                 reference_resistance_ohms=r0_ohms,
                 curve=_curves.IEC_60751_PT385,
+                validation_range_c=(minimum_temperature_c, maximum_temperature_c),
             )
         except ValueError as error:
             raise InvalidRTDModelError(str(error)) from error

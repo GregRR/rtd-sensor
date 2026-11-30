@@ -4,11 +4,17 @@
 
 import math
 from dataclasses import FrozenInstanceError
+from typing import Any
 
 import pytest
 
 from rtd_sensor import pt100, pt1000
-from rtd_sensor.models import IEC60751RTDModel
+from rtd_sensor.exceptions import InvalidRTDModelError
+from rtd_sensor.models import (
+    CallendarVanDusenRTDModel,
+    IEC60751RTDModel,
+    PolynomialRTDModel,
+)
 
 
 @pytest.mark.parametrize(
@@ -99,6 +105,48 @@ def test_declared_range_rejects_resistance_outside_range() -> None:
 def test_model_rejects_invalid_r0(r0_ohms: float) -> None:
     with pytest.raises(ValueError):
         IEC60751RTDModel(r0_ohms=r0_ohms)
+
+
+@pytest.mark.parametrize("r0_ohms", [1e308, 5e-324])
+def test_model_rejects_r0_with_unrepresentable_scaled_outputs(r0_ohms: float) -> None:
+    with pytest.raises(InvalidRTDModelError, match="finite positive"):
+        IEC60751RTDModel(r0_ohms=r0_ohms)
+
+
+def test_model_scaling_check_uses_declared_narrowed_range() -> None:
+    # Over the full PT-385 range this R0 overflows at 850 °C, but the declared
+    # range keeps every output representable.
+    model = IEC60751RTDModel(r0_ohms=1e308, maximum_temperature_c=0.0)
+
+    assert model.celsius_to_resistance(0.0) == 1e308
+    assert model.resistance_to_celsius(1e308) == 0.0
+    assert math.isfinite(model.temperature_sensitivity_celsius_per_ohm(0.0))
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda r0: CallendarVanDusenRTDModel(
+            r0_ohms=r0,
+            a=3.9083e-3,
+            b=-5.775e-7,
+            minimum_temperature_c=0.0,
+            maximum_temperature_c=500.0,
+        ),
+        lambda r0: PolynomialRTDModel(
+            reference_resistance_ohms=r0,
+            coefficients=(1.0, 0.004),
+            minimum_temperature_c=0.0,
+            maximum_temperature_c=100.0,
+        ),
+    ],
+)
+def test_custom_models_reject_unrepresentable_scaling(build: Any) -> None:
+    with pytest.raises(InvalidRTDModelError):
+        build(1.7e308)
+    with pytest.raises(InvalidRTDModelError):
+        build(5e-324)
+    assert math.isclose(build(100.0).celsius_to_resistance(0.0), 100.0)
 
 
 @pytest.mark.parametrize(

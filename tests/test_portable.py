@@ -473,3 +473,65 @@ def test_metadata_input_is_normalized_without_aliasing_nested_values() -> None:
     nested.append(3)
 
     assert artifact["metadata"] == {"nested": [1, {"value": 2}]}
+
+
+def _oversized_artifact(field: str) -> dict[str, Any]:
+    huge = 10**400
+    model: portable.PortableRTDModel = (
+        PolynomialRTDModel(
+            reference_resistance_ohms=100.0,
+            coefficients=(1.0, 0.004),
+            minimum_temperature_c=0.0,
+            maximum_temperature_c=100.0,
+        )
+        if field == "coefficients"
+        else IEC60751RTDModel(100.0)
+    )
+    artifact: dict[str, Any] = json.loads(
+        json.dumps(portable.model_to_portable_definition(model))
+    )
+    if field == "coefficients":
+        artifact["definition"]["coefficients"] = [1, huge]
+    elif field == "format_version":
+        artifact["format_version"] = huge
+    else:
+        artifact["definition"][field] = huge
+    # Standard JSON decoding accepts 401-digit integers.
+    decoded = json.loads(json.dumps(artifact))
+    assert isinstance(decoded, dict)
+    return decoded
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("format_version", "Unsupported portable format_version"),
+        ("reference_resistance_ohms", "reference_resistance_ohms is outside"),
+        ("coefficients", r"coefficients\[1\] is outside"),
+    ],
+)
+def test_oversized_json_integers_raise_documented_error(
+    field: str,
+    message: str,
+) -> None:
+    with pytest.raises(InvalidPortableModelDefinitionError, match=message):
+        portable.model_from_portable_definition(_oversized_artifact(field))
+
+
+def test_integral_float_format_version_is_still_accepted() -> None:
+    artifact = portable.model_to_portable_definition(IEC60751RTDModel(100.0))
+    artifact["format_version"] = 1.0
+    loaded = portable.model_from_portable_definition(artifact)
+    assert loaded.model == IEC60751RTDModel(100.0)
+
+
+@pytest.mark.parametrize("r0_ohms", [1e308, 5e-324])
+def test_portable_rejects_unrepresentable_scaled_model(r0_ohms: float) -> None:
+    artifact: dict[str, Any] = portable.model_to_portable_definition(
+        IEC60751RTDModel(100.0)
+    )
+    artifact["definition"]["reference_resistance_ohms"] = r0_ohms
+    with pytest.raises(
+        InvalidPortableModelDefinitionError, match="scientifically invalid"
+    ):
+        portable.model_from_portable_definition(artifact)
