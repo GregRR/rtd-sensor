@@ -462,6 +462,14 @@ def _moment_integrand_upper_triangle(
         raise RTDExperimentDesignError(
             "Sensitivity-weighted moment integrand is not finitely representable"
         )
+    if scale == 0.0 and relative_weight_density > 0.0:
+        # Strictly positive weight and sensitivity cannot give a zero weight;
+        # a zero here is binary64 underflow, which would silently discard
+        # real prediction uncertainty from the score.
+        raise RTDExperimentDesignError(
+            "Sensitivity-weighted moment integrand underflowed to zero for a "
+            "positive priority weight and sensitivity"
+        )
     values = tuple(
         scale * basis[row] * basis[column]
         for row in range(degree + 1)
@@ -769,6 +777,19 @@ def _sensitivity_weighted_moment_matrix(
         raise RTDExperimentDesignError(
             "Sensitivity-weighted moment matrix is not finitely representable"
         )
+
+    # The normalization is strictly positive, so some interval has positive
+    # weight and every true diagonal moment integral(w*s^2*x^(2k))/W is
+    # strictly positive. A zero or subnormal diagonal therefore indicates
+    # underflow that would understate (possibly to exactly zero) the score.
+    diagonal_component = 0
+    for row in range(dimension):
+        if upper_values[diagonal_component] < sys.float_info.min:
+            raise RTDExperimentDesignError(
+                "Sensitivity-weighted moment matrix diagonal underflowed; the "
+                "positive moment is not representable with binary64 precision"
+            )
+        diagonal_component += dimension - row
 
     moment_rows = [[0.0] * dimension for _ in range(dimension)]
     error_rows = [[0.0] * dimension for _ in range(dimension)]
@@ -1525,6 +1546,18 @@ def _sensitivity_weighted_trace_objective(
     if objective < 0.0:
         raise RTDExperimentDesignError(
             "Sensitivity-weighted I-optimal objective produced a negative variance"
+        )
+    if objective < sys.float_info.min and any(
+        covariance.covariance_matrix[index][index] > 0.0
+        and moment.moment_matrix[index][index] > 0.0
+        for index in range(dimension)
+    ):
+        # trace(C*M) is strictly positive when C is positive semidefinite with
+        # a positive diagonal entry where M is positive definite; zero or
+        # subnormal results are underflow, not a genuinely certain design.
+        raise RTDExperimentDesignError(
+            "Sensitivity-weighted I-optimal objective underflowed; the positive "
+            "variance is not representable with binary64 precision"
         )
 
     term_count = dimension * dimension

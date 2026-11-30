@@ -1664,3 +1664,64 @@ def test_trace_audit_differs_but_stays_bounded_near_guardrail() -> None:
     )
     assert score.trace.audit_difference_c2 > 0.0
     assert score.trace.audit_difference_c2 <= score.trace.roundoff_audit_allowance_c2
+
+
+def _unit_interval_moment(
+    sensitivity_celsius_per_ohm: float,
+) -> experiment_design._SensitivityWeightedMomentMatrix:
+    return _sensitivity_weighted_moment_matrix(
+        _ConstantSensitivityModel(sensitivity_celsius_per_ohm),
+        degree=1,
+        planning_reference_temperature_c=0.0,
+        fitted_minimum_temperature_c=-1.0,
+        fitted_maximum_temperature_c=1.0,
+        nominal_minimum_temperature_c=-1.0,
+        nominal_maximum_temperature_c=1.0,
+        priority_intervals=(_OperatingPriorityInterval(-1.0, 1.0, 1.0),),
+    )
+
+
+@pytest.mark.parametrize(
+    ("sensitivity", "message"),
+    [
+        # s**2 underflows to exactly zero at every point.
+        (1e-170, "integrand underflowed to zero"),
+        # s**2 is subnormal: nonzero but without binary64 precision.
+        (1e-160, "diagonal underflowed"),
+    ],
+)
+def test_moment_matrix_rejects_underflowed_positive_moment(
+    sensitivity: float,
+    message: str,
+) -> None:
+    # The exact diagonals are s**2 and s**2/3, strictly positive.
+    with pytest.raises(RTDExperimentDesignError, match=message):
+        _unit_interval_moment(sensitivity)
+
+
+def test_trace_objective_rejects_underflowed_positive_variance() -> None:
+    # Moment ~1e-200 and covariance ~5e-221 are each representable, but the
+    # strictly positive trace (~1e-420) is not; it must not be reported as 0.
+    moment = _unit_interval_moment(1e-100)
+    covariance = _prospective_polynomial_covariance(
+        (-1.0, 1.0),
+        (1e-110, 1e-110),
+        degree=1,
+        planning_reference_temperature_c=0.0,
+    )
+    with pytest.raises(RTDExperimentDesignError, match="objective underflowed"):
+        _sensitivity_weighted_trace_objective(covariance, moment)
+
+
+def test_trace_objective_for_small_but_representable_scale_is_positive() -> None:
+    moment = _unit_interval_moment(1e-100)
+    covariance = _prospective_polynomial_covariance(
+        (-1.0, 1.0),
+        (1e-50, 1e-50),
+        degree=1,
+        planning_reference_temperature_c=0.0,
+    )
+    result = _sensitivity_weighted_trace_objective(covariance, moment)
+    # Analytic: diag(cov) ~ 5e-101 each; diag(M) = 1e-200, 1e-200/3.
+    expected = 5e-101 * 1e-200 * (1.0 + 1.0 / 3.0)
+    assert math.isclose(result.objective_variance_c2, expected, rel_tol=1e-9)
