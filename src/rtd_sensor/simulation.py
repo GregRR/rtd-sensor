@@ -57,8 +57,10 @@ class _FixedRTDIdentity:
     Built-in readers resolve and cache their conversion model during
     construction. Allowing ``rtd_type`` to change afterward would leave the
     public identity and cached model inconsistent, so only the initial
-    dataclass assignment is permitted. Other reader state remains mutable
-    where required, such as a sequence reader's internal index.
+    dataclass assignment is permitted and the attribute cannot be deleted
+    (deletion followed by reassignment would bypass the guard). Other reader
+    state remains mutable where required, such as a sequence reader's
+    internal index.
     """
 
     __slots__ = ()
@@ -73,6 +75,12 @@ class _FixedRTDIdentity:
                 raise AttributeError("rtd_type is read-only after reader construction")
 
         object.__setattr__(self, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name == "rtd_type":
+            raise AttributeError("rtd_type is read-only after reader construction")
+
+        object.__delattr__(self, name)
 
 
 @dataclass(slots=True)
@@ -180,6 +188,9 @@ class TemperatureSequenceReader(_FixedRTDIdentity):
 
     def read_resistance_ohms(self) -> float:
         """Return resistance corresponding to the next temperature."""
+        # ``repeat`` is live configuration, matching ResistanceSequenceReader;
+        # forward the current public value to the internal reader.
+        self._reader.repeat = self.repeat
         return self._reader.read_resistance_ohms()
 
 
@@ -210,8 +221,11 @@ class NoisyTemperatureReader(_FixedRTDIdentity):
         self._model = _model_for_rtd_type(self.rtd_type)
 
         # Validation belongs to the selected RTD model so the simulator
-        # exercises the same range rules as real conversion calls.
+        # exercises the same range rules as real conversion calls. Store the
+        # normalized float so later noise arithmetic accepts any
+        # float-convertible input (for example ``Decimal``).
         self._model.celsius_to_resistance(self.temperature_c)
+        self.temperature_c = _as_float(self.temperature_c, name="Temperature")
 
         standard_deviation = _as_float(
             self.noise_standard_deviation_c,

@@ -559,3 +559,64 @@ def test_builtin_reader_rtd_identity_is_read_only(
             reader.rtd_type = replacement_type
 
         assert reader.rtd_type == rtd_type
+
+
+@pytest.mark.parametrize("rtd_type", simulation.SUPPORTED_RTD_TYPES)
+def test_builtin_reader_rtd_identity_cannot_be_deleted(
+    rtd_type: simulation.RTDType,
+) -> None:
+    reference_resistance_ohms = simulation.TemperatureSequenceReader(
+        [0.0], rtd_type=rtd_type
+    ).read_resistance_ohms()
+    readers = (
+        simulation.FixedResistanceReader(reference_resistance_ohms, rtd_type=rtd_type),
+        simulation.ResistanceSequenceReader(
+            [reference_resistance_ohms], rtd_type=rtd_type
+        ),
+        simulation.TemperatureSequenceReader([0.0], rtd_type=rtd_type),
+        simulation.NoisyTemperatureReader(
+            0.0, noise_standard_deviation_c=0.0, rtd_type=rtd_type
+        ),
+    )
+
+    for reader in readers:
+        with pytest.raises(AttributeError, match="read-only after reader construction"):
+            del reader.rtd_type
+        assert reader.rtd_type == rtd_type
+
+
+def test_deleting_identity_cannot_redirect_conversion() -> None:
+    reader = simulation.TemperatureSequenceReader([0.0], rtd_type="pt500", repeat=True)
+    assert simulation.read_temperature_celsius(reader) == 0.0
+
+    with pytest.raises(AttributeError):
+        del reader.rtd_type
+    with pytest.raises(AttributeError):
+        reader.rtd_type = "pt1000"
+
+    assert simulation.read_temperature_celsius(reader) == 0.0
+
+
+def test_noisy_reader_accepts_decimal_temperature() -> None:
+    from decimal import Decimal
+
+    reader = simulation.NoisyTemperatureReader(
+        Decimal("25"),  # type: ignore[arg-type]
+        noise_standard_deviation_c=0.0,
+    )
+
+    assert isinstance(reader.temperature_c, float)
+    assert reader.read_resistance_ohms() == pt100.celsius_to_resistance(25.0)
+
+
+def test_temperature_sequence_repeat_is_live_configuration() -> None:
+    reader = simulation.TemperatureSequenceReader([0.0], repeat=False)
+    reader.repeat = True
+    expected = pt100.celsius_to_resistance(0.0)
+
+    assert reader.read_resistance_ohms() == expected
+    assert reader.read_resistance_ohms() == expected
+
+    reader.repeat = False
+    with pytest.raises(StopIteration):
+        reader.read_resistance_ohms()
