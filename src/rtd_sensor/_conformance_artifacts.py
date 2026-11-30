@@ -1115,30 +1115,80 @@ def _repository_conformance_dir() -> Path:
     return Path(__file__).resolve().parents[2] / "conformance" / "v1"
 
 
+def _generated_payload_filenames() -> frozenset[str]:
+    """Return release-relative paths of generated payloads (excluding the manifest)."""
+    return frozenset(
+        {
+            _CHARACTERISTICS_FILENAME,
+            _MODELS_FILENAME,
+            _MODEL_FIXTURES_FILENAME,
+            _CUSTOM_TEMPERATURE_TO_RESISTANCE_FILENAME,
+            _CUSTOM_RESISTANCE_TO_TEMPERATURE_FILENAME,
+            _CUSTOM_TEMPERATURE_TO_RESISTANCE_STATUS_FILENAME,
+            _CUSTOM_RESISTANCE_TO_TEMPERATURE_STATUS_FILENAME,
+            _TEMPERATURE_TO_RESISTANCE_FILENAME,
+            _RESISTANCE_TO_TEMPERATURE_FILENAME,
+            _TEMPERATURE_TO_RESISTANCE_STATUS_FILENAME,
+            _RESISTANCE_TO_TEMPERATURE_STATUS_FILENAME,
+        }
+    )
+
+
+def _contained_regular_file(root: Path, relative_path: str) -> Path:
+    """Return ``root / relative_path`` if it is a regular file inside ``root``.
+
+    Lexical checks are not filesystem containment: every component below
+    ``root`` must be a real directory or file (never a symlink), and the
+    resolved path must remain inside the resolved root. Raises ``ValueError``
+    otherwise and ``FileNotFoundError`` when the file does not exist.
+    """
+    resolved_root = root.resolve(strict=True)
+    current = root
+    for part in Path(relative_path).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"release path traverses a symlink: {relative_path}")
+    if not current.exists():
+        raise FileNotFoundError(relative_path)
+    resolved = current.resolve(strict=True)
+    if not resolved.is_relative_to(resolved_root):
+        raise ValueError(f"release path escapes the release tree: {relative_path}")
+    if not resolved.is_file():
+        raise ValueError(f"release path is not a regular file: {relative_path}")
+    return current
+
+
+def _release_tree_json_paths(root: Path) -> tuple[str, ...]:
+    """Return sorted release-relative JSON paths in ``root``, excluding the manifest.
+
+    Raises ``ValueError`` if any discovered JSON path is not a contained
+    regular file (for example, a symlink).
+    """
+    paths: list[str] = []
+    for path in sorted(root.rglob("*.json")):
+        relative_path = path.relative_to(root).as_posix()
+        if relative_path == _MANIFEST_FILENAME:
+            continue
+        _contained_regular_file(root, relative_path)
+        paths.append(relative_path)
+    return tuple(paths)
+
+
 def _static_release_json_artifacts() -> dict[str, str]:
     """Return committed non-generated JSON files included in a release bundle."""
     root = _repository_conformance_dir()
-    generated_names = {
-        _CHARACTERISTICS_FILENAME,
-        _MODELS_FILENAME,
-        _MODEL_FIXTURES_FILENAME,
-        _CUSTOM_TEMPERATURE_TO_RESISTANCE_FILENAME,
-        _CUSTOM_RESISTANCE_TO_TEMPERATURE_FILENAME,
-        _CUSTOM_TEMPERATURE_TO_RESISTANCE_STATUS_FILENAME,
-        _CUSTOM_RESISTANCE_TO_TEMPERATURE_STATUS_FILENAME,
-        _TEMPERATURE_TO_RESISTANCE_FILENAME,
-        _RESISTANCE_TO_TEMPERATURE_FILENAME,
-        _TEMPERATURE_TO_RESISTANCE_STATUS_FILENAME,
-        _RESISTANCE_TO_TEMPERATURE_STATUS_FILENAME,
-        _MANIFEST_FILENAME,
-    }
+    generated_names = _generated_payload_filenames()
     artifacts: dict[str, str] = {}
-    for path in sorted(root.rglob("*.json")):
-        relative_path = path.relative_to(root).as_posix()
+    for relative_path in _release_tree_json_paths(root):
         if relative_path in generated_names:
             continue
-        artifacts[relative_path] = path.read_text(encoding="utf-8")
+        artifacts[relative_path] = (root / relative_path).read_text(encoding="utf-8")
     return artifacts
+
+
+def release_payload_paths() -> frozenset[str]:
+    """Return the canonical set of release payload paths the manifest must list."""
+    return _generated_payload_filenames() | frozenset(_static_release_json_artifacts())
 
 
 def _manifest_file_entry(path: str, content: str) -> dict[str, object]:

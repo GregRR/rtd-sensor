@@ -197,3 +197,160 @@ def test_binary32_fixture_claim_schema_matches_characterized_fixture_ids() -> No
     assert tuple(allowed) == (
         _conformance_fixtures.CHARACTERIZED_R0_BINARY32_FIXTURE_IDS
     )
+
+
+def _write_valid_release_tree(directory: Path) -> None:
+    _conformance_artifacts.write_generated_artifacts(directory)
+    for (
+        relative_path,
+        content,
+    ) in _conformance_artifacts._static_release_json_artifacts().items():
+        path = directory / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def _rewrite_manifest(directory: Path, manifest: dict[str, Any]) -> None:
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def _manifest_entry(path: str, content: bytes) -> dict[str, object]:
+    return {
+        "path": path,
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "size_bytes": len(content),
+    }
+
+
+def _assert_bundle_refused(tree: Path, output: Path) -> None:
+    with pytest.raises(ValueError):
+        _conformance_release.build_release_bundle(tree, output)
+    assert not output.exists() or not any(output.iterdir())
+
+
+def test_release_tree_rejects_symlinked_payload_outside_tree(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    _write_valid_release_tree(tree)
+    sentinel = b"private dummy bytes"
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(sentinel)
+    # Replace a legitimate payload with a symlink to external bytes and list
+    # the external digest so hashing alone cannot detect the substitution.
+    (tree / "models.json").unlink()
+    (tree / "models.json").symlink_to(outside)
+    manifest = _load_json(tree / "manifest.json")
+    for entry in manifest["files"]:
+        if entry["path"] == "models.json":
+            entry.update(_manifest_entry("models.json", sentinel))
+    _rewrite_manifest(tree, manifest)
+
+    errors = _conformance_release.release_tree_errors(tree)
+    assert any("symlink" in error for error in errors)
+    _assert_bundle_refused(tree, tmp_path / "out")
+
+
+def test_release_tree_rejects_symlinked_directory(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    _write_valid_release_tree(tree)
+    outside_dir = tmp_path / "outside-schemas"
+    (tree / "schemas").rename(outside_dir)
+    (tree / "schemas").symlink_to(outside_dir, target_is_directory=True)
+
+    errors = _conformance_release.release_tree_errors(tree)
+    assert any("symlink" in error for error in errors)
+    _assert_bundle_refused(tree, tmp_path / "out")
+
+
+def test_release_tree_rejects_symlinked_manifest(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    _write_valid_release_tree(tree)
+    outside = tmp_path / "manifest.json"
+    (tree / "manifest.json").rename(outside)
+    (tree / "manifest.json").symlink_to(outside)
+
+    errors = _conformance_release.release_tree_errors(tree)
+    assert len(errors) == 1
+    assert "symlink" in errors[0]
+
+
+def test_valid_release_tree_still_verifies(tmp_path: Path) -> None:
+    _write_valid_release_tree(tmp_path)
+    assert _conformance_release.release_tree_errors(tmp_path) == ()
+
+
+def _drop_entry(manifest: dict[str, Any], path: str) -> None:
+    manifest["files"] = [entry for entry in manifest["files"] if entry["path"] != path]
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_error"),
+    [
+        ("empty_files", "files must not be empty"),
+        ("drop_entry_keep_file", "manifest does not list required file: models.json"),
+        ("drop_entry_and_file", "manifest does not list required file: models.json"),
+        ("missing_format_version", "missing required fields: format_version"),
+        ("wrong_format_version", "format_version does not match"),
+        ("wrong_artifact_type", "artifact_type must be conformance_manifest"),
+        ("unexpected_top_level", "unexpected fields: extra"),
+        ("unexpected_entry", "manifest lists unexpected file: extra.json"),
+        ("self_reference", "manifest must not list itself"),
+        ("unlisted_tree_file", "release tree contains unlisted file: extra.json"),
+        ("bad_sha256", "invalid sha256: models.json"),
+        ("bool_size", "invalid size_bytes: models.json"),
+        ("extra_entry_field", "invalid fields: models.json"),
+    ],
+)
+def test_release_tree_rejects_incomplete_or_malformed_manifest(
+    tmp_path: Path,
+    mutation: str,
+    expected_error: str,
+) -> None:
+    tree = tmp_path / "tree"
+    _write_valid_release_tree(tree)
+    manifest = _load_json(tree / "manifest.json")
+    models_entry = next(e for e in manifest["files"] if e["path"] == "models.json")
+
+    if mutation == "empty_files":
+        manifest["files"] = []
+    elif mutation == "drop_entry_keep_file":
+        _drop_entry(manifest, "models.json")
+    elif mutation == "drop_entry_and_file":
+        _drop_entry(manifest, "models.json")
+        (tree / "models.json").unlink()
+    elif mutation == "missing_format_version":
+        del manifest["format_version"]
+    elif mutation == "wrong_format_version":
+        manifest["format_version"] = 2
+    elif mutation == "wrong_artifact_type":
+        manifest["artifact_type"] = "something_else"
+    elif mutation == "unexpected_top_level":
+        manifest["extra"] = True
+    elif mutation == "unexpected_entry":
+        content = b"{}\n"
+        (tree / "extra.json").write_bytes(content)
+        manifest["files"].append(_manifest_entry("extra.json", content))
+    elif mutation == "self_reference":
+        manifest["files"].append(_manifest_entry("manifest.json", b"{}"))
+    elif mutation == "unlisted_tree_file":
+        (tree / "extra.json").write_bytes(b"{}\n")
+    elif mutation == "bad_sha256":
+        models_entry["sha256"] = "NOT-A-DIGEST"
+    elif mutation == "bool_size":
+        models_entry["size_bytes"] = True
+    elif mutation == "extra_entry_field":
+        models_entry["note"] = "x"
+    else:  # pragma: no cover - guard against typos in the parameter list
+        raise AssertionError(mutation)
+    _rewrite_manifest(tree, manifest)
+
+    errors = _conformance_release.release_tree_errors(tree)
+    assert any(expected_error in error for error in errors), errors
+    _assert_bundle_refused(tree, tmp_path / "out")
+    assert _conformance_release.main(["--check", "--conformance-dir", str(tree)]) == 1
+
+
+def test_release_tree_reports_malformed_manifest_json(tmp_path: Path) -> None:
+    (tmp_path / "manifest.json").write_text("{not json", encoding="utf-8")
+    errors = _conformance_release.release_tree_errors(tmp_path)
+    assert len(errors) == 1
+    assert "not valid JSON" in errors[0]
