@@ -9,14 +9,18 @@ from collections.abc import Sequence
 from dataclasses import FrozenInstanceError
 from decimal import Decimal, localcontext
 from fractions import Fraction
+from itertools import combinations, combinations_with_replacement
+from unittest.mock import Mock
 
 import pytest
 
 import rtd_sensor._experiment_design as experiment_design
 from rtd_sensor import pt100
+from rtd_sensor._design_space import _CompleteDesignSpace
 from rtd_sensor._experiment_design import (
     _full_range_maximum_predicted_temperature_uncertainty,
     _OperatingPriorityInterval,
+    _plan_complete_design,
     _plan_next_observation,
     _PlanningRun,
     _prospective_polynomial_covariance,
@@ -2149,8 +2153,6 @@ def test_design_score_rejects_different_range_with_same_midpoint() -> None:
 def test_next_observation_freezes_branches_and_computes_maximum_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from unittest.mock import Mock
-
     branches = Mock(wraps=experiment_design._package_sensitivity_pieces)
     maximum = Mock(wraps=experiment_design._maximum_from_pieces)
     monkeypatch.setattr(experiment_design, "_package_sensitivity_pieces", branches)
@@ -2167,3 +2169,402 @@ def test_next_observation_freezes_branches_and_computes_maximum_once(
     maximum.assert_called_once_with(
         evidence.selected.score.covariance, evidence.moment.analytical_pieces
     )
+
+
+def _complete_unit_plan(
+    candidates: Sequence[_PlanningRun],
+    run_count: int,
+    *,
+    degree: int = 1,
+    policy: experiment_design._RepeatPolicy = "repeats_allowed",
+    model: RTDUncertaintyModel | None = None,
+    priorities: tuple[_OperatingPriorityInterval, ...] = (
+        _OperatingPriorityInterval(-1, 1, 1),
+    ),
+    breakpoints: tuple[float, ...] = (),
+) -> experiment_design._CompleteDesignPlan:
+    return _plan_complete_design(
+        model if model is not None else _ConstantSensitivityModel(1),
+        candidates=candidates,
+        run_count=run_count,
+        degree=degree,
+        repeat_policy=policy,
+        fitted_minimum_temperature_c=-1,
+        fitted_maximum_temperature_c=1,
+        nominal_minimum_temperature_c=-2,
+        nominal_maximum_temperature_c=2,
+        priority_intervals=priorities,
+        sensitivity_breakpoints_c=breakpoints,
+    )
+
+
+@pytest.mark.parametrize("policy", ["distinct_only", "repeats_allowed"])
+def test_complete_design_matches_independent_weighted_linear_optimum(
+    policy: experiment_design._RepeatPolicy,
+) -> None:
+    candidates = [
+        _PlanningRun(-2, 0.5),
+        _PlanningRun(-1, 0.25),
+        _PlanningRun(-0.25, 1),
+        _PlanningRun(0.5, 1.5),
+        _PlanningRun(1, 2),
+        _PlanningRun(2, 2),
+    ]
+    # Independently enumerate the raw space and integrate each variance
+    # using exact rational arithmetic. These two optima are well separated.
+    raw = list(
+        combinations(candidates, 4)
+        if policy == "distinct_only"
+        else combinations_with_replacement(candidates, 4)
+    )
+    expected = sorted(
+        (_exact_linear_objective(runs), runs)
+        for runs in raw
+        if runs[0].temperature_c <= -1 and runs[-1].temperature_c >= 1
+    )
+    plan = _complete_unit_plan(candidates, 4, policy=policy)
+    assert plan == _complete_unit_plan(candidates[::-1], 4, policy=policy)
+    assert plan.runs == expected[0][1]
+    if policy == "repeats_allowed":
+        assert plan.runs == (_PlanningRun(-1, 0.25),) + (_PlanningRun(2, 2),) * 3
+    evidence = plan.evidence
+    assert evidence.candidates == tuple(candidates)
+    assert evidence.repeat_policy == policy
+    assert evidence.fitted_model_family == "polynomial"
+    assert evidence.degree == 1
+    assert evidence.space.run_count == 4
+    assert evidence.space.raw_count == len(raw)
+    assert evidence.space.eligible_count == evidence.admissible_count == len(expected)
+    assert evidence.rank_deficient_count == evidence.ill_conditioned_count == 0
+    assert evidence.exact_tie_count == 1
+    assert evidence.status == "globally_solved"
+    assert evidence.search_method == "exhaustive"
+    assert evidence.next_distinct_objective_variance_c2 == pytest.approx(
+        expected[1][0], rel=1e-14
+    )
+    score = evidence.selected.score
+    assert score.trace.objective_variance_c2 == pytest.approx(expected[0][0], rel=1e-14)
+    assert score.trace.weighted_rms_standard_uncertainty_c == pytest.approx(
+        math.sqrt(expected[0][0]), rel=1e-14
+    )
+    assert (
+        score.covariance.reference_temperature_c
+        == evidence.moment.reference_temperature_c
+        == 0
+    )
+    assert score.parameter_rank == 2
+    assert score.covers_complete_fitted_range
+    assert score.run_temperatures_c == tuple(r.temperature_c for r in plan.runs)
+    assert score.standard_uncertainties_ohms == tuple(
+        r.standard_uncertainty_ohms for r in plan.runs
+    )
+    assert score.covariance.scaled_system_condition_number <= 1e10
+
+
+def test_complete_design_quadratic_replication_matches_lagrange_optimum() -> None:
+    # At three support points a quadratic interpolates the three sample means.
+    # In x = (T - 50) / 30 the Lagrange polynomials are x(x-1)/2, 1-x²,
+    # x(x+1)/2. Their mean squares on [-1, 1] are 2/15, 8/15, 2/15.
+    # With unit noise and sensitivity, J is the sum of these weights divided
+    # by their run counts. Counts proportional to the square roots minimize J
+    # (Cauchy-Schwarz), and for eight runs the optimum is already integral.
+    plan = _plan_complete_design(
+        _ConstantSensitivityModel(1),
+        candidates=tuple(_PlanningRun(t, 1) for t in (20, 50, 80)),
+        run_count=8,
+        degree=2,
+        repeat_policy="repeats_allowed",
+        fitted_minimum_temperature_c=20,
+        fitted_maximum_temperature_c=80,
+        nominal_minimum_temperature_c=0,
+        nominal_maximum_temperature_c=100,
+        priority_intervals=(_OperatingPriorityInterval(20, 80, 1),),
+    )
+    assert plan.evidence.admissible_count == math.comb(7, 2)
+    assert plan.evidence.exact_tie_count == 1
+    score = plan.evidence.selected.score
+    assert score.run_temperatures_c == (20, 20, 50, 50, 50, 50, 80, 80)
+    assert score.covariance.reference_temperature_c == 50
+    assert score.trace.objective_variance_c2 == pytest.approx(4 / 15, rel=1e-14)
+
+
+def test_complete_design_joint_optimum_can_replace_a_smaller_optimum() -> None:
+    # For N=3 the center is useful. At N=4 the best allocation drops it
+    # entirely. A greedy continuation of the N=3 plan cannot do that.
+    candidates = [_PlanningRun(t, 1) for t in (-2, -1, 0, 1, 2)]
+    small = _complete_unit_plan(candidates, 3)
+    large = _complete_unit_plan(candidates, 4)
+    assert small.evidence.selected.score.run_temperatures_c == (-2, 0, 2)
+    assert large.evidence.selected.score.run_temperatures_c == (-2, -2, 2, 2)
+    greedy_best = min(_exact_linear_objective((*small.runs, c)) for c in candidates)
+    assert _exact_linear_objective(large.runs) < greedy_best
+
+
+@pytest.mark.parametrize("policy", ["distinct_only", "repeats_allowed"])
+def test_complete_design_preserves_exact_ties_and_canonical_first(
+    policy: experiment_design._RepeatPolicy,
+) -> None:
+    candidates = [_PlanningRun(t, 1) for t in (2, -1, -2, 1)]
+    plan = _complete_unit_plan(candidates, 3, policy=policy)
+    assert plan == _complete_unit_plan(candidates[::-1], 3, policy=policy)
+    # (-2, -1, 2) and (-2, 1, 2) both give the same computed minimum.
+    assert plan.evidence.exact_tie_count == 2
+    assert plan.evidence.selected.score.run_temperatures_c == (-2, -1, 2)
+    assert plan.evidence.selected.score.trace.objective_variance_c2 == pytest.approx(
+        5 / 13
+    )
+
+
+def test_complete_design_one_ulp_is_not_an_optimization_tie() -> None:
+    plan = _complete_unit_plan([_PlanningRun(-1, 1), _PlanningRun(1, 1)], 5)
+    # The mathematically symmetric 2+3 and 3+2 allocations differ by one
+    # binary64 step after the canonical QR and trace evaluation.
+    assert plan.evidence.exact_tie_count == 1
+    assert plan.evidence.selected.score.run_temperatures_c == (-1, -1, 1, 1, 1)
+    assert plan.evidence.next_distinct_objective_variance_c2 == math.nextafter(
+        plan.evidence.selected.score.trace.objective_variance_c2, math.inf
+    )
+
+
+def test_complete_design_degree_12_skips_millions_of_unidentifiable_multisets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    temperatures = _near_guardrail_temperatures(2.5e-6)
+    candidates = tuple(_PlanningRun(t, 0.01) for t in temperatures)
+    # At the exact ceiling the single identifiable support must still run.
+    monkeypatch.setattr(experiment_design, "_MAX_COMPLETE_DESIGNS", 1)
+    score = Mock(wraps=experiment_design._score_canonical_runs)
+    monkeypatch.setattr(experiment_design, "_score_canonical_runs", score)
+    plan = _complete_unit_plan(candidates, 13, degree=12)
+    score.assert_called_once()
+    assert plan.runs == candidates
+    evidence = plan.evidence
+    assert evidence.space.raw_count == 5_200_300
+    assert evidence.space.eligible_count == evidence.search_limit == 1
+    assert evidence.next_distinct_objective_variance_c2 is None
+    selected = evidence.selected.score
+    assert 9e9 < selected.covariance.scaled_system_condition_number < 1e10
+    with localcontext() as context:
+        context.prec = 160
+        _, objective = _decimal_degree_12_reference(
+            temperatures,
+            (0.01,) * 13,
+            reference_temperature_c=0,
+            operating_half_range_c=1,
+        )
+        assert (
+            _relative_objective_error(selected.trace.objective_variance_c2, objective)
+            < 5e-7
+        )
+
+
+def test_complete_design_zero_priority_still_requires_full_span_and_maximum(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = [_PlanningRun(t, 1) for t in (-1, -0.5, 0, 0.5, 1)]
+    priorities = (
+        _OperatingPriorityInterval(-1, 0, 0),
+        _OperatingPriorityInterval(0, 1, 3),
+    )
+    model = TabulatedRTDModel(
+        points=(
+            TabulatedRTDPoint(temperature_c=-2, resistance_ohms=98),
+            TabulatedRTDPoint(temperature_c=2, resistance_ohms=102),
+        )
+    )
+    moment = Mock(wraps=experiment_design._sensitivity_weighted_moment_matrix)
+    maximum = Mock(wraps=experiment_design._maximum_from_pieces)
+    monkeypatch.setattr(
+        experiment_design, "_sensitivity_weighted_moment_matrix", moment
+    )
+    monkeypatch.setattr(experiment_design, "_maximum_from_pieces", maximum)
+    plan = _complete_unit_plan(candidates, 4, model=model, priorities=priorities)
+    moment.assert_called_once()
+    maximum.assert_called_once()
+    assert plan.evidence.moment.priority_intervals == priorities
+    assert plan.evidence.selected.score.run_temperatures_c == (-1, 1, 1, 1)
+    assert plan.evidence.selected.score.trace.objective_variance_c2 == pytest.approx(
+        5 / 18
+    )
+    worst = plan.evidence.selected.full_range_maximum
+    assert worst.maximum_standard_uncertainty_c == pytest.approx(1)
+    assert worst.locations[0].temperature_c == -1
+    with pytest.raises(RTDExperimentDesignError, match="low coverage"):
+        _complete_unit_plan(candidates[1:], 4, model=model, priorities=priorities)
+
+
+def test_complete_design_freezes_inputs_and_black_box_evidence() -> None:
+    candidates = [_PlanningRun(t, 1) for t in (1, 0, -1)]
+    model = _ConstantSensitivityModel(2)
+    plan = _complete_unit_plan(candidates, 5, model=model, breakpoints=(-1.5, 0.25))
+    original = hash(plan)
+    candidates.clear()
+    model.sensitivity_celsius_per_ohm = -1
+    assert hash(plan) == original
+    assert len(plan.evidence.candidates) == 3
+    assert plan.evidence.moment.sensitivity_breakpoints_c == (-1.5, 0.25)
+    assert plan.evidence.moment.structural_partition_c == (-1, 0.25, 1)
+    assert plan.evidence.moment.moment_matrix[0][0] == pytest.approx(4)
+    assert plan.evidence.selected.full_range_maximum.status == "not_established"
+    assert len(model.evaluated_temperatures) == 62
+    with pytest.raises(FrozenInstanceError):
+        plan.evidence.space.run_count = 4  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    "temperatures, count, degree, policy, reason",
+    [
+        ((), 3, 1, "distinct_only", "At least one candidate"),
+        ((-1, 1), 0, 1, "repeats_allowed", "at least 2 runs"),
+        ((-1, 0, 1), 2, 2, "repeats_allowed", "at least 3 runs"),
+        ((-1, 1), 3, 2, "repeats_allowed", "at least 3 distinct candidates"),
+        ((-1, 1), 3, 1, "distinct_only", "cannot exceed"),
+        ((-1, 0, 0, 1), 3, 2, "distinct_only", "must be unique"),
+        ((-0.5, 1), 2, 1, "distinct_only", "low coverage"),
+        ((-1, 0.5), 2, 1, "repeats_allowed", "high coverage"),
+        ((-0.5, 0.5), 2, 1, "distinct_only", "low and high coverage"),
+        ((-3, -1, 1), 2, 1, "repeats_allowed", "nominal-sensitivity domain"),
+    ],
+)
+def test_complete_design_infeasible_before_integration(
+    temperatures: tuple[float, ...],
+    count: int,
+    degree: int,
+    policy: experiment_design._RepeatPolicy,
+    reason: str,
+) -> None:
+    model = _ConstantSensitivityModel(1)
+    with pytest.raises(RTDExperimentDesignError, match=reason):
+        _complete_unit_plan(
+            [_PlanningRun(t, u) for u, t in enumerate(temperatures, start=1)],
+            count,
+            degree=degree,
+            policy=policy,
+            model=model,
+        )
+    assert not model.evaluated_temperatures
+
+
+def test_complete_design_rejects_invalid_request_types() -> None:
+    candidates = [_PlanningRun(-1, 1), _PlanningRun(1, 1)]
+    with pytest.raises(TypeError, match="Run count"):
+        _complete_unit_plan(candidates, True)
+    with pytest.raises(TypeError, match="Run count"):
+        _complete_unit_plan(candidates, 2.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="repeat_policy"):
+        _complete_unit_plan(candidates, 2, policy="auto")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="must not exceed"):
+        _complete_unit_plan(candidates, 14, degree=13)
+
+
+def test_complete_design_limit_precedes_integration_and_enumeration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = _ConstantSensitivityModel(1)
+    generate = Mock(side_effect=AssertionError("unexpected search"))
+    monkeypatch.setattr(_CompleteDesignSpace, "designs", generate)
+    # With mandatory endpoints, allocate the other 11 runs freely.
+    candidates = [_PlanningRun(i / 10, 1) for i in range(-10, 11)]
+    with pytest.raises(experiment_design._CompleteDesignSearchLimitExceeded) as caught:
+        _complete_unit_plan(candidates, 13, model=model)
+    error = caught.value
+    assert error.limit == experiment_design._MAX_COMPLETE_DESIGNS
+    assert error.space.raw_count == math.comb(33, 13)
+    assert error.space.eligible_count == math.comb(31, 11)
+    for count in (error.limit, error.space.raw_count, error.space.eligible_count):
+        assert str(count) in str(error)
+    assert not model.evaluated_temperatures
+    generate.assert_not_called()
+
+
+def test_complete_design_only_rejects_rank_and_conditioning_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Every combination contains -1 and 1. Of the six pairs of interiors,
+    # one loses rank, three are severely ill-conditioned, and two are usable.
+    candidates = [_PlanningRun(t, 1) for t in (-1, -1 + 1e-12, 0, 1e-24, 0.5, 1)]
+    trace = Mock(wraps=experiment_design._sensitivity_weighted_trace_objective)
+    monkeypatch.setattr(
+        experiment_design, "_sensitivity_weighted_trace_objective", trace
+    )
+    evidence = _complete_unit_plan(candidates, 4, degree=3).evidence
+    assert evidence.space.eligible_count == 6
+    assert evidence.rank_deficient_count == 1
+    assert evidence.ill_conditioned_count == 3
+    assert evidence.admissible_count == trace.call_count == 2
+    assert evidence.exact_tie_count == 2
+    assert evidence.selected.score.run_temperatures_c == (-1, 0, 0.5, 1)
+
+
+def test_complete_design_no_numerical_solution_is_distinct_from_search_limit() -> None:
+    candidates = [_PlanningRun(t, 1) for t in (-1, -1 + 1e-12, -1 + 2e-12, 1)]
+    with pytest.raises(
+        experiment_design._NoAdmissibleCompleteDesign,
+        match="2 eligible designs .*2 ill-conditioned",
+    ):
+        _complete_unit_plan(candidates, 3, degree=2)
+
+
+def test_complete_design_cannot_silently_skip_arithmetic_failures() -> None:
+    # (-1, 1) scores successfully before (-1, 2) fails. A partial winner
+    # would falsely claim a global minimum over the entire finite set.
+    candidates = [_PlanningRun(-1, 1), _PlanningRun(1, 1), _PlanningRun(2, 1e-200)]
+    with pytest.raises(RTDExperimentDesignError, match="weighting range"):
+        _complete_unit_plan(candidates, 2)
+
+
+def test_complete_design_refuses_partial_enumeration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        _CompleteDesignSpace,
+        "designs",
+        Mock(return_value=iter([((0, 0, 1), 2)])),
+    )
+    with pytest.raises(
+        RTDExperimentDesignError, match="disagrees with structural preflight"
+    ):
+        _complete_unit_plan([_PlanningRun(-1, 1), _PlanningRun(1, 1)], 3)
+
+
+@pytest.mark.parametrize(
+    "policy, eligible",
+    [
+        ("distinct_only", (1, 4, 6, 4, 1)),
+        ("repeats_allowed", (1, 6, 21, 56, 126)),
+    ],
+)
+def test_complete_design_independent_budgets_and_search_limit_gaps(
+    monkeypatch: pytest.MonkeyPatch,
+    policy: experiment_design._RepeatPolicy,
+    eligible: tuple[int, ...],
+) -> None:
+    # Exhaustively solve each budget independently. With distinct_only
+    # a smaller search space becomes feasible again after the middle gap.
+    candidates = [_PlanningRun(t, 1) for t in (-1, -0.8, -0.5, 0.5, 0.75, 1)]
+    objective = math.inf
+    for n, count in enumerate(eligible, start=2):
+        evidence = _complete_unit_plan(candidates, n, policy=policy).evidence
+        assert evidence.space.eligible_count == count
+        assert evidence.selected.score.trace.objective_variance_c2 < objective
+        objective = evidence.selected.score.trace.objective_variance_c2
+
+    monkeypatch.setattr(experiment_design, "_MAX_COMPLETE_DESIGNS", 4)
+    for n, count in enumerate(eligible, start=2):
+        if count > 4:
+            with pytest.raises(experiment_design._CompleteDesignSearchLimitExceeded):
+                _complete_unit_plan(candidates, n, policy=policy)
+        else:
+            assert (
+                _complete_unit_plan(candidates, n, policy=policy).evidence.search_limit
+                == 4
+            )
+
+
+def test_complete_design_extreme_counts_retain_typed_limit_error() -> None:
+    # Exceeds the default integer-to-decimal digit limit on CPython.
+    n = 10**4500
+    with pytest.raises(experiment_design._CompleteDesignSearchLimitExceeded) as caught:
+        _complete_unit_plan([_PlanningRun(-1, 1), _PlanningRun(1, 1)], n)
+    assert caught.value.space.raw_count == n + 1
+    assert caught.value.space.eligible_count == n - 1

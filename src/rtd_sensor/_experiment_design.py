@@ -10,7 +10,7 @@ same scaled weighted Householder system as :mod:`rtd_sensor.fitting`, while
 expressing every covariance in one caller-specified planning reference basis. They
 also construct the deterministic sensitivity-weighted moment matrix, analytical
 full-range uncertainty diagnostic, and I-optimal score used to compare
-all admissible single-run augmentations of an existing experiment.
+complete run multisets or single-run augmentations of an existing experiment.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ from ._curves import (
     _polynomial_value,
     _trim_polynomial,
 )
+from ._design_space import _complete_design_space, _CompleteDesignSpace
 from ._models import RTDModel as _InternalRTDModel
 from ._protocols import RTDUncertaintyModel
 from .exceptions import RTDExperimentDesignError, RTDFitError
@@ -1788,19 +1789,15 @@ class _CandidateComparison:
     rms_reduction_c: float | None
 
 
-@dataclass(frozen=True, slots=True)
-class _NextObservationEvidence:
-    """Frozen request and exhaustive comparison, including inadmissible choices."""
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _PlanningEvidence:
+    """Shared assumptions, frozen moments and diagnostics for the selected design."""
 
     degree: int
-    existing_runs: tuple[_PlanningRun, ...]
-    existing_runs_outside_nominal_domain: tuple[_PlanningRun, ...]
     repeat_policy: _RepeatPolicy
     nominal_minimum_temperature_c: float
     nominal_maximum_temperature_c: float
     moment: _SensitivityWeightedMomentMatrix
-    baseline: _DesignAssessment
-    comparisons: tuple[_CandidateComparison, ...]
     selected: _SelectedPolynomialDesignDiagnostics
     fitted_model_family: Literal["polynomial"] = "polynomial"
     assumptions: tuple[str, ...] = (
@@ -1817,6 +1814,16 @@ class _NextObservationEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class _NextObservationEvidence(_PlanningEvidence):
+    """Frozen request and exhaustive comparison, including inadmissible choices."""
+
+    existing_runs: tuple[_PlanningRun, ...]
+    existing_runs_outside_nominal_domain: tuple[_PlanningRun, ...]
+    baseline: _DesignAssessment
+    comparisons: tuple[_CandidateComparison, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class _NextObservationPlan:
     """All exact minimizers, with diagnostics for the lowest-temperature one."""
 
@@ -1829,6 +1836,48 @@ def _ordered_planning_runs(runs: Sequence[_PlanningRun]) -> tuple[_PlanningRun, 
     if not all(isinstance(run, _PlanningRun) for run in materialized):
         raise TypeError("Existing runs and candidates must be _PlanningRun values")
     return tuple(sorted(materialized))
+
+
+def _validated_planning_candidates(
+    model: RTDUncertaintyModel,
+    candidates: Sequence[_PlanningRun],
+    repeat_policy: _RepeatPolicy,
+    nominal_minimum_temperature_c: float,
+    nominal_maximum_temperature_c: float,
+) -> tuple[tuple[_PlanningRun, ...], float, float]:
+    if repeat_policy not in ("distinct_only", "repeats_allowed"):
+        raise ValueError("repeat_policy must be 'distinct_only' or 'repeats_allowed'")
+    choices = _ordered_planning_runs(candidates)
+    if not choices:
+        raise RTDExperimentDesignError("At least one candidate is required")
+    if len({run.temperature_c for run in choices}) != len(choices):
+        raise RTDExperimentDesignError("Candidate temperatures must be unique")
+
+    nominal_minimum, nominal_maximum = _nominal_domain(
+        nominal_minimum_temperature_c, nominal_maximum_temperature_c
+    )
+    _check_package_range(model, nominal_minimum, nominal_maximum)
+    if (
+        choices[0].temperature_c < nominal_minimum
+        or choices[-1].temperature_c > nominal_maximum
+    ):
+        raise RTDExperimentDesignError(
+            "Every candidate must lie inside the nominal-sensitivity domain"
+        )
+
+    return choices, nominal_minimum, nominal_maximum
+
+
+def _finalize_design(
+    score: _PolynomialDesignScore, moment: _SensitivityWeightedMomentMatrix
+) -> _SelectedPolynomialDesignDiagnostics:
+    """Compute the non-ranking maximum once from the frozen sensitivity pieces."""
+    return _SelectedPolynomialDesignDiagnostics(
+        score=score,
+        full_range_maximum=_maximum_from_pieces(
+            score.covariance, moment.analytical_pieces
+        ),
+    )
 
 
 def _assess_design(
@@ -1894,15 +1943,14 @@ def _plan_next_observation(
     """
 
     degree = _validate_degree(degree)
-    if repeat_policy not in ("distinct_only", "repeats_allowed"):
-        raise ValueError("repeat_policy must be 'distinct_only' or 'repeats_allowed'")
+    choices, nominal_minimum, nominal_maximum = _validated_planning_candidates(
+        model,
+        candidates,
+        repeat_policy,
+        nominal_minimum_temperature_c,
+        nominal_maximum_temperature_c,
+    )
     existing = _ordered_planning_runs(existing_runs)
-    choices = _ordered_planning_runs(candidates)
-    if not choices:
-        raise RTDExperimentDesignError("At least one candidate is required")
-    if len({run.temperature_c for run in choices}) != len(choices):
-        raise RTDExperimentDesignError("Candidate temperatures must be unique")
-
     temperatures = {run.temperature_c for run in existing}
     count = len(temperatures)
     if count < degree:
@@ -1915,18 +1963,6 @@ def _plan_next_observation(
     ):
         raise RTDExperimentDesignError(
             "A new distinct temperature is required but every candidate is a repeat"
-        )
-
-    nominal_minimum, nominal_maximum = _nominal_domain(
-        nominal_minimum_temperature_c, nominal_maximum_temperature_c
-    )
-    _check_package_range(model, nominal_minimum, nominal_maximum)
-    if (
-        choices[0].temperature_c < nominal_minimum
-        or choices[-1].temperature_c > nominal_maximum
-    ):
-        raise RTDExperimentDesignError(
-            "Every candidate must lie inside the nominal-sensitivity domain"
         )
 
     moment = _sensitivity_weighted_moment_matrix(
@@ -1984,12 +2020,6 @@ def _plan_next_observation(
         raise RTDExperimentDesignError(
             "No candidate yields an identifiable, numerically admissible augmentation"
         )
-    selected = _SelectedPolynomialDesignDiagnostics(
-        score=best,
-        full_range_maximum=_maximum_from_pieces(
-            best.covariance, moment.analytical_pieces
-        ),
-    )
     return _NextObservationPlan(
         best_candidates=tuple(winners),
         evidence=_NextObservationEvidence(
@@ -2006,6 +2036,171 @@ def _plan_next_observation(
             moment=moment,
             baseline=baseline,
             comparisons=tuple(comparisons),
-            selected=selected,
+            selected=_finalize_design(best, moment),
+        ),
+    )
+
+
+# Resource policy for the private exhaustive search, not a scientific threshold.
+# See docs/DESIGN.md for the benchmark envelope and counting rule.
+_MAX_COMPLETE_DESIGNS = 20_000
+
+
+class _CompleteDesignSearchLimitExceeded(RTDExperimentDesignError):
+    """The exact structurally eligible count exceeds the search budget."""
+
+    def __init__(self, space: _CompleteDesignSpace, limit: int) -> None:
+        self.space = space
+        self.limit = limit
+        try:
+            eligible, raw = str(space.eligible_count), str(space.raw_count)
+        except ValueError:
+            # Python limits decimal conversion of huge integers. Keep exact
+            # counts without changing the interpreter's process-wide limit.
+            eligible, raw = hex(space.eligible_count), hex(space.raw_count)
+        super().__init__(
+            "Exhaustive search not attempted: "
+            f"{eligible} structurally eligible designs "
+            f"({raw} raw) exceed the limit of {limit}"
+        )
+
+
+class _NoAdmissibleCompleteDesign(RTDExperimentDesignError):
+    """Every structurally eligible design failed the fitter's QR guardrails."""
+
+
+@dataclass(frozen=True, slots=True)
+class _CompleteDesignEvidence(_PlanningEvidence):
+    """Complete request and bounded evidence of a globally solved search."""
+
+    candidates: tuple[_PlanningRun, ...]
+    space: _CompleteDesignSpace
+    search_limit: int
+    admissible_count: int
+    rank_deficient_count: int
+    ill_conditioned_count: int
+    exact_tie_count: int
+    next_distinct_objective_variance_c2: float | None
+    search_method: Literal["exhaustive"] = "exhaustive"
+    status: Literal["globally_solved"] = "globally_solved"
+
+
+@dataclass(frozen=True, slots=True)
+class _CompleteDesignPlan:
+    """The lexicographically first minimizer, in display order only."""
+
+    runs: tuple[_PlanningRun, ...]
+    evidence: _CompleteDesignEvidence
+
+
+def _plan_complete_design(
+    model: RTDUncertaintyModel,
+    *,
+    candidates: Sequence[_PlanningRun],
+    run_count: int,
+    repeat_policy: _RepeatPolicy,
+    degree: int,
+    fitted_minimum_temperature_c: float,
+    fitted_maximum_temperature_c: float,
+    nominal_minimum_temperature_c: float,
+    nominal_maximum_temperature_c: float,
+    priority_intervals: tuple[_OperatingPriorityInterval, ...],
+    sensitivity_breakpoints_c: tuple[float, ...] = (),
+) -> _CompleteDesignPlan:
+    """Jointly minimize the computed J_T over the finite admissible run multisets.
+
+    See docs/DESIGN.md (Exhaustive complete-design search) and docs/REFERENCES.md
+    (Atkinson 2015 and NIST 5.5.2.1). Exhaustive search, strict binary64 ordering
+    and the resource ceiling are project policies. No intermediate design is
+    fixed by a greedy decision, and the returned tuple implies no run order.
+    """
+    degree = _validate_degree(degree)
+    choices, nominal_minimum, nominal_maximum = _validated_planning_candidates(
+        model,
+        candidates,
+        repeat_policy,
+        nominal_minimum_temperature_c,
+        nominal_maximum_temperature_c,
+    )
+    lower, upper, _ = _fitted_range(
+        fitted_minimum_temperature_c, fitted_maximum_temperature_c
+    )
+    space = _complete_design_space(
+        tuple(run.temperature_c for run in choices),
+        run_count=run_count,
+        degree=degree,
+        repeats_allowed=repeat_policy == "repeats_allowed",
+        fitted_minimum_temperature_c=lower,
+        fitted_maximum_temperature_c=upper,
+    )
+    if space.eligible_count > _MAX_COMPLETE_DESIGNS:
+        raise _CompleteDesignSearchLimitExceeded(space, _MAX_COMPLETE_DESIGNS)
+
+    moment = _sensitivity_weighted_moment_matrix(
+        model,
+        degree=degree,
+        fitted_minimum_temperature_c=lower,
+        fitted_maximum_temperature_c=upper,
+        nominal_minimum_temperature_c=nominal_minimum,
+        nominal_maximum_temperature_c=nominal_maximum,
+        priority_intervals=priority_intervals,
+        sensitivity_breakpoints_c=sensitivity_breakpoints_c,
+    )
+    best: _PolynomialDesignScore | None = None
+    best_runs: tuple[_PlanningRun, ...] = ()
+    runner_up: float | None = None
+    admissible = rank_deficient = ill_conditioned = ties = 0
+    for indices, distinct in space.designs():
+        runs = tuple(choices[i] for i in indices)
+        try:
+            score = _score_canonical_runs(runs, distinct, moment)
+        except _InadmissibleDesign as error:
+            # Only QR rejections exclude a design. Arithmetic or audit errors
+            # must abort the search because they could hide a better score.
+            if error.condition_number is None:
+                rank_deficient += 1
+            else:
+                ill_conditioned += 1
+            continue
+        admissible += 1
+        objective = score.trace.objective_variance_c2
+        if best is None or objective < best.trace.objective_variance_c2:
+            if best is not None:
+                runner_up = best.trace.objective_variance_c2
+            best, best_runs, ties = score, runs, 1
+        elif objective == best.trace.objective_variance_c2:
+            # Enumeration is lexicographic, so the first minimizer remains canonical.
+            ties += 1
+        elif runner_up is None or objective < runner_up:
+            runner_up = objective
+
+    if admissible + rank_deficient + ill_conditioned != space.eligible_count:
+        raise RTDExperimentDesignError(
+            "Enumeration disagrees with structural preflight"
+        )
+    if best is None:
+        raise _NoAdmissibleCompleteDesign(
+            f"No numerically admissible design among {space.eligible_count} eligible "
+            f"designs ({rank_deficient} rank deficient, "
+            f"{ill_conditioned} ill-conditioned)"
+        )
+
+    return _CompleteDesignPlan(
+        runs=best_runs,
+        evidence=_CompleteDesignEvidence(
+            degree=degree,
+            candidates=choices,
+            repeat_policy=repeat_policy,
+            nominal_minimum_temperature_c=nominal_minimum,
+            nominal_maximum_temperature_c=nominal_maximum,
+            moment=moment,
+            selected=_finalize_design(best, moment),
+            space=space,
+            search_limit=_MAX_COMPLETE_DESIGNS,
+            admissible_count=admissible,
+            rank_deficient_count=rank_deficient,
+            ill_conditioned_count=ill_conditioned,
+            exact_tie_count=ties,
+            next_distinct_objective_variance_c2=runner_up,
         ),
     )

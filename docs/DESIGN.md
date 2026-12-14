@@ -2112,6 +2112,22 @@ multisets. The search generator then visits each structurally eligible canonical
 design exactly once in lexicographic order. Rank/conditioning feasibility is checked
 before ``J_T`` is evaluated.
 
+The private implementation evaluates the repeated-run sum by complement. Let
+``B(m) = C(m + N - 1, N)`` count all multisets from ``m`` candidates. Removing
+the multisets that miss either endpoint group and then removing supports too
+small to identify the polynomial gives
+
+```text
+eligible_count = B(M) - B(M - L) - B(M - H) + B(M - L - H)
+                 - sum(S_k * C(N - 1, k - 1), k = 2 .. p - 1)
+```
+
+Every spanning support has at least two members. This exact integer calculation
+therefore needs at most 11 support terms even for large requests. During search,
+the first and last indices enforce span. A partial tuple can continue only if
+both the remaining run slots and the unused higher indices can supply the missing
+distinct temperatures.
+
 The implementation search-space ceiling applies to this exactly calculated
 **structurally eligible count**, while evidence may retain both raw and eligible
 counts. This is important for high-degree planning: when ``N`` is close to the
@@ -2127,13 +2143,29 @@ limit rather than silently thinning the grid. The intended launch scale is candi
 sets in the low tens with run budgets in the single digits to low teens, subject to
 the actual structurally eligible design count.
 
-Before the public API is declared implementation-ready, benchmarks on the supported
-Python runtime range must publish the exact tested envelope and choose the named
-search-space ceiling. The benchmark gate must include representative distinct-only,
-repeats-allowed, and high-degree-near-identifiability cases. If those benchmarks show
-that only toy-sized curated searches are practical, the exhaustive-only scope must be
-revisited **before** release rather than shipping a headline complete-design feature
-whose normal documented inputs mostly hit the resource ceiling.
+The private optimizer sets ``_MAX_COMPLETE_DESIGNS = 20_000`` per requested run
+budget. The benchmark below covers the supported CPython versions on macOS
+arm64. Each cell reports elapsed seconds for one complete search, including
+preflight, moment integration, all QR and objective evaluations, and the selected
+design's full-range maximum. The candidates are equally spaced from 0 to 100 °C
+inclusive with independent ``u(R) = 0.01 Ω`` per run. The nominal model is
+``pt100``, the fitted and nominal domains are both 0 to 100 °C, and priority is
+uniform. Every eligible design in these cases passed the numerical checks.
+
+| Policy | M | N | Degree | Raw | Eligible | 3.11.18 | 3.12.16 | 3.13.18 | 3.14.10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ``distinct_only`` | 20 | 8 | 3 | 125,970 | 18,564 | 1.174 | 1.122 | 1.203 | 1.134 |
+| ``repeats_allowed`` | 8 | 12 | 3 | 50,388 | 19,107 | 1.322 | 1.177 | 1.348 | 1.260 |
+| ``repeats_allowed`` | 19 | 13 | 12 | 206,253,075 | 12,376 | 19.717 | 18.518 | 19.043 | 18.528 |
+
+Run ``uv run --locked --python 3.14 python benchmarks/complete_design.py``
+from the repository root, substituting each supported version to repeat the
+measurements. The ceiling admits both cubic examples in about 1–2 seconds and
+allows a degree-12 search with 19 candidates at the minimum identifiable budget.
+Adding one more candidate to that last case raises the eligible count to 31,824,
+which exceeds the ceiling. These timings illustrate the tradeoff for curated
+candidate sets. The count limits evaluations, and elapsed time still depends on
+degree, run count, sensitivity model, and hardware.
 
 If the structurally eligible count exceeds the fixed implementation search-space
 ceiling, planning fails **before search** with an explicit diagnostic containing the
@@ -2163,8 +2195,13 @@ global optimum. Together they support the conservative exhaustive-only initial
 scope without requiring those heuristic-search policies to be frozen before they
 are needed.
 
-Successful exhaustive complete-design evidence retains the complete exact-tie count
-for globally equal computed minima. It does not retain every losing design.
+The private optimizer verifies that the counts of admissible, rank-deficient,
+and ill-conditioned designs sum to the preflight count. A failed numerical
+evaluation or an incomplete enumeration aborts the search because either could
+conceal a better design. Successful evidence retains those counts, the canonical
+winner, the number of exactly equal computed minima, and the next distinct
+``J_T`` when one exists. The moment matrix is shared across the search and the
+full-range maximum is computed only for the winner.
 
 Budget profiles must preserve an important repeat-policy asymmetry in search-limit
 status using the **structurally eligible** counts above. Under
