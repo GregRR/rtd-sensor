@@ -16,6 +16,18 @@ static rtd_conformance_result result(rtd_conformance_status status, double value
     return output;
 }
 
+/*
+ * Round each product that feeds a ratio sum before adding it. A fused
+ * multiply-add can shift a model endpoint by one ULP and change the
+ * inverse status before any output tolerance applies. The volatile store
+ * also keeps the operations separate under cross-statement contraction.
+ * See README.md for the binary64 consumer's rounding policy.
+ */
+static double rounded_product(double left, double right) {
+    const volatile double product = left * right;
+    return product;
+}
+
 static double polynomial_value(
     const double *coefficients,
     size_t coefficient_count,
@@ -26,20 +38,36 @@ static double polynomial_value(
 
     while (index > 0) {
         index -= 1;
-        value = value * x + coefficients[index];
+        value = rounded_product(value, x) + coefficients[index];
     }
     return value;
+}
+
+static double polynomial_ratio(
+    const rtd_polynomial_characteristic *polynomial,
+    double x
+) {
+    const double value = polynomial_value(
+        polynomial->coefficients,
+        polynomial->coefficient_count,
+        x
+    );
+    return 1.0 + rounded_product(x, value);
 }
 
 static double callendar_van_dusen_ratio(
     const rtd_cvd_characteristic *cvd,
     double temperature_c
 ) {
-    double ratio = 1.0 + cvd->a * temperature_c + cvd->b * temperature_c * temperature_c;
+    const double linear = rounded_product(cvd->a, temperature_c);
+    const double quadratic = rounded_product(cvd->b * temperature_c, temperature_c);
+    double ratio = 1.0 + linear + quadratic;
 
     if (temperature_c < 0.0) {
-        ratio += cvd->c * (temperature_c - 100.0) * temperature_c * temperature_c *
-                 temperature_c;
+        ratio += rounded_product(
+            cvd->c * (temperature_c - 100.0) * temperature_c * temperature_c,
+            temperature_c
+        );
     }
     return ratio;
 }
@@ -181,16 +209,8 @@ static int polynomial_is_valid(const rtd_characteristic *characteristic) {
         }
     }
 
-    minimum_ratio = 1.0 + lower_x * polynomial_value(
-        polynomial->coefficients,
-        polynomial->coefficient_count,
-        lower_x
-    );
-    maximum_ratio = 1.0 + upper_x * polynomial_value(
-        polynomial->coefficients,
-        polynomial->coefficient_count,
-        upper_x
-    );
+    minimum_ratio = polynomial_ratio(polynomial, lower_x);
+    maximum_ratio = polynomial_ratio(polynomial, upper_x);
     if (!isfinite(minimum_ratio) || !isfinite(maximum_ratio) || minimum_ratio <= 0.0) {
         return 0;
     }
@@ -439,11 +459,7 @@ static int characteristic_ratio(
             if (polynomial->coefficients == NULL || polynomial->coefficient_count == 0) {
                 return 0;
             }
-            ratio = 1.0 + x * polynomial_value(
-                polynomial->coefficients,
-                polynomial->coefficient_count,
-                x
-            );
+            ratio = polynomial_ratio(polynomial, x);
             break;
         }
 
@@ -451,8 +467,6 @@ static int characteristic_ratio(
             const rtd_piecewise_characteristic *piecewise = &characteristic->data.piecewise;
             size_t index;
             const rtd_piecewise_segment *segment;
-            const double *coefficients;
-            double x;
 
             if (temperature_c == characteristic->reference_temperature_c) {
                 *ratio_out = 1.0;
@@ -462,12 +476,10 @@ static int characteristic_ratio(
                 return 0;
             }
             segment = &piecewise->segments[index];
-            coefficients = segment->coefficients;
-            if (coefficients == NULL || segment->coefficient_count == 0) {
+            if (segment->coefficients == NULL || segment->coefficient_count == 0) {
                 return 0;
             }
-            x = temperature_c - segment->temperature_origin_c;
-            ratio = polynomial_value(coefficients, segment->coefficient_count, x) +
+            ratio = piecewise_source_ratio(segment, temperature_c) +
                     segment->continuity_adjustment;
             break;
         }

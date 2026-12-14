@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+* The independent C11 binary64 consumer now rounds products before adding them in resistance-ratio calculations. This prevents fused multiply-add instructions from shifting published endpoints and causing false out-of-range results.
 * Conformance release verification and bundling now reject symlinked payloads, symlinked directories, and a symlinked manifest, and require every payload to be a regular file inside the release tree. The bundle is written from exactly the bytes that were verified.
 * Conformance release verification now validates the manifest structure (required/unexpected fields, artifact type, format version, entry digests and sizes), rejects self-reference, and requires the listed files to match the canonical release payload set and the JSON files actually present, so an empty or incomplete manifest no longer passes `--check`.
 * Configurable RTD models (IEC 60751, custom Callendar–Van Dusen, polynomial, piecewise polynomial) now reject reference resistances whose scaled resistance or sensitivity is not finitely representable over the declared range, instead of returning `inf`/`0.0` or raising `ZeroDivisionError`. IEC models validate only over their declared (possibly narrowed) range.

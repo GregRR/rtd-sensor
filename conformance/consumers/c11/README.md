@@ -45,3 +45,44 @@ custom CVD, polynomial, and piecewise coefficients are not implicitly granted
 If no C compiler is available, the test is skipped. Project CI environments
 intended to verify cross-language conformance should provide a C compiler so
 this test is executed rather than skipped.
+
+## Binary64 endpoint rounding
+
+The inverse checks the input resistance against the forward values at the
+model's own temperature limits before starting bisection. A one-ULP shift
+in either limit can change the returned status. The v1 output tolerance
+applies only after the operation succeeds.
+
+For example, at −200 °C the published Pt100 input is
+`18.520079999999997` Ω. On Apple Clang 21 for arm64, fused multiply-add
+instructions produced a minimum of `18.52008` Ω, one representable double
+higher. The inverse rejected the published input as `out_of_range_low`.
+The opposite shift at 500 °C for the 502.5 Ω fixture caused
+`out_of_range_high`. Adding an epsilon to the range checks would also
+admit resistances outside the model's declared range.
+
+Fused multiply-add rounds once and can improve local accuracy. This
+verification consumer needs reproducible rounding where products enter the
+resistance ratio. `rounded_product` stores the product in a local
+`volatile double` before the addition, preserving a separate rounding step
+even when the compiler can fuse operations across statements. This adds a
+store and load at those points. It applies to the Callendar–Van Dusen terms,
+Horner steps for both polynomial families, and the final product before
+adding the global polynomial's constant term. Validation, forward conversion
+and inverse limits share the same ratio evaluators.
+
+The tests assume binary64 `double` and round-to-nearest arithmetic. They run
+the default C11 build and probe compiler support for `-ffp-contract=off`,
+`on` and `fast`. [Clang's contraction modes](https://clang.llvm.org/docs/UsersManual.html#cmdoption-ffp-contract)
+include cross-statement fusion under `fast`. [GCC documents limits on
+pragma support](https://gcc.gnu.org/onlinedocs/gcc/Floating-point-implementation.html).
+The consumer requires no compiler-specific pragma or flag. These checks do
+not enable `-ffast-math`, which can also change handling of non-finite inputs.
+
+For each published minimum and maximum, the test driver checks exact forward
+and inverse endpoint values. It uses `nextafter` on the published resistance
+to check that the nearest interior value succeeds and the nearest exterior
+value returns the correct range status. Using the published resistance keeps
+the test independent of the consumer's computed limits. These stricter local
+regressions leave the [v1 interoperability rules](../../../docs/CONFORMANCE.md#numerical-acceptance)
+and the separate binary32 profiles unchanged.

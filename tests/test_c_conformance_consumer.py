@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shlex
 import shutil
@@ -264,6 +265,43 @@ def _model_source(
     return "\n".join(lines), model_indexes
 
 
+def _binary64_endpoint_cases(
+    case_id: str,
+    model_index: int,
+    temperature: float,
+    resistance: float,
+    tolerance: float,
+    *,
+    minimum: bool,
+) -> list[str]:
+    """Probe the C consumer's strict domain using the published inverse input.
+
+    These are local regressions, separate from the v1 acceptance requirements.
+    Deriving neighbors from the C result would hide a shifted boundary.
+    """
+    outward = -math.inf if minimum else math.inf
+    outside = _c_float(math.nextafter(resistance, outward))
+    inside = _c_float(math.nextafter(resistance, -outward))
+    limit = (
+        "RTD_CONFORMANCE_OUT_OF_RANGE_LOW"
+        if minimum
+        else "RTD_CONFORMANCE_OUT_OF_RANGE_HIGH"
+    )
+    t = _c_float(temperature)
+    r = _c_float(resistance)
+    tol = _c_float(tolerance)
+    return [
+        f'    {{"{case_id}.forward_exact", OP_TEMPERATURE_TO_RESISTANCE, '
+        f"{model_index}, {t}, RTD_CONFORMANCE_OK, {r}, 0.0, 1}},",
+        f'    {{"{case_id}.inverse_exact", OP_RESISTANCE_TO_TEMPERATURE, '
+        f"{model_index}, {r}, RTD_CONFORMANCE_OK, {t}, 0.0, 1}},",
+        f'    {{"{case_id}.inside", OP_RESISTANCE_TO_TEMPERATURE, '
+        f"{model_index}, {inside}, RTD_CONFORMANCE_OK, {t}, {tol}, 1}},",
+        f'    {{"{case_id}.outside", OP_RESISTANCE_TO_TEMPERATURE, '
+        f"{model_index}, {outside}, {limit}, 0.0, 0.0, 0}},",
+    ]
+
+
 def _case_source(
     model_indexes: dict[str, int],
     *,
@@ -273,6 +311,7 @@ def _case_source(
     included_identities: frozenset[str] | None = None,
 ) -> tuple[str, int]:
     cases: list[str] = []
+    endpoint_cases: list[str] = []
 
     for filename in vector_filenames:
         document = _load_json(_CONFORMANCE_DIR / "vectors" / filename)
@@ -327,14 +366,36 @@ def _case_source(
                     "},"
                 )
 
+            if acceptance_profile == "binary64_reference" and filename.endswith(
+                "-resistance-to-temperature.json"
+            ):
+                for tag in ("minimum_boundary", "maximum_boundary"):
+                    anchors = [c for c in group_cases if tag in c["tags"]]
+                    assert len(anchors) == 1, (model_identity, tag)
+                    anchor = anchors[0]
+                    expected = anchor["expected"]
+                    profile = expected["acceptance"][acceptance_profile]
+                    endpoint_cases.extend(
+                        _binary64_endpoint_cases(
+                            anchor["case_id"],
+                            model_index,
+                            expected["value"],
+                            anchor["input"]["value"],
+                            profile["absolute_tolerance"],
+                            minimum=tag == "minimum_boundary",
+                        )
+                    )
+
     source = "\n".join(
         (
+            f"enum {{ PUBLISHED_CASE_COUNT = {len(cases)} }};",
             "static const conformance_case cases[] = {",
             *cases,
+            *endpoint_cases,
             "};",
         )
     )
-    return source, len(cases)
+    return source, len(cases) + len(endpoint_cases)
 
 
 def _custom_characteristics_and_models() -> tuple[
@@ -748,12 +809,13 @@ int main(void) {{
                 );
                 return 1;
             }}
-            if (test_case->operation == OP_TEMPERATURE_TO_RESISTANCE) {{
-                if (error > maximum_forward_error) {{
-                    maximum_forward_error = error;
+            /* Neighbor probes check proximity, not reference error. */
+            if (index < PUBLISHED_CASE_COUNT) {{
+                if (test_case->operation == OP_TEMPERATURE_TO_RESISTANCE) {{
+                    maximum_forward_error = fmax(maximum_forward_error, error);
+                }} else {{
+                    maximum_inverse_error = fmax(maximum_inverse_error, error);
                 }}
-            }} else if (error > maximum_inverse_error) {{
-                maximum_inverse_error = error;
             }}
         }}
         passed += 1;
@@ -771,14 +833,44 @@ int main(void) {{
     return source, case_count
 
 
-def test_independent_c11_consumer_passes_published_builtin_vectors(
-    tmp_path: Path,
-) -> None:
+@pytest.fixture(scope="module", params=["default", "off", "on", "fast"])
+def binary64_compiler(request: pytest.FixtureRequest) -> list[str]:
+    """Always test the default build and probe optional contraction flags."""
     compiler = _available_c_compiler()
     if compiler is None:
         pytest.skip("No C compiler is available for independent conformance testing")
+    if request.param == "default":
+        return compiler
 
-    runner_source, case_count = _runner_source()
+    flag = f"-ffp-contract={request.param}"
+    probe = subprocess.run(
+        [
+            *compiler,
+            "-std=c11",
+            "-Werror",
+            flag,
+            "-x",
+            "c",
+            "-c",
+            "-",
+            "-o",
+            os.devnull,
+        ],
+        input="int probe(void) { return 0; }\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        pytest.skip(f"Compiler does not support {flag}: {probe.stderr}")
+    return [*compiler, flag]
+
+
+def _run_binary64_consumer(
+    tmp_path: Path,
+    compiler: list[str],
+    runner_source: str,
+) -> str:
     runner_path = tmp_path / "generated_conformance_runner.c"
     executable_path = tmp_path / "rtd_conformance_consumer"
     runner_path.write_text(runner_source, encoding="utf-8")
@@ -813,52 +905,25 @@ def test_independent_c11_consumer_passes_published_builtin_vectors(
         text=True,
     )
     assert run_result.returncode == 0, run_result.stderr
-    assert run_result.stdout.startswith(f"passed {case_count} cases;")
+    return run_result.stdout
+
+
+def test_independent_c11_consumer_passes_published_builtin_vectors(
+    tmp_path: Path,
+    binary64_compiler: list[str],
+) -> None:
+    runner_source, case_count = _runner_source()
+    output = _run_binary64_consumer(tmp_path, binary64_compiler, runner_source)
+    assert output.startswith(f"passed {case_count} cases;")
 
 
 def test_independent_c11_consumer_passes_published_custom_fixture_layer(
     tmp_path: Path,
+    binary64_compiler: list[str],
 ) -> None:
-    compiler = _available_c_compiler()
-    if compiler is None:
-        pytest.skip("No C compiler is available for custom conformance testing")
-
     runner_source, fixture_count, case_count = _custom_runner_source()
-    runner_path = tmp_path / "generated_custom_conformance_runner.c"
-    executable_path = tmp_path / "rtd_custom_conformance_consumer"
-    runner_path.write_text(runner_source, encoding="utf-8")
-
-    compile_result = subprocess.run(
-        [
-            *compiler,
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-pedantic",
-            "-O2",
-            "-I",
-            str(_CONSUMER_DIR),
-            str(_CONSUMER_DIR / "rtd_conformance.c"),
-            str(runner_path),
-            "-lm",
-            "-o",
-            str(executable_path),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert compile_result.returncode == 0, compile_result.stderr
-
-    run_result = subprocess.run(
-        [str(executable_path)],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert run_result.returncode == 0, run_result.stderr
-    assert run_result.stdout.startswith(
+    output = _run_binary64_consumer(tmp_path, binary64_compiler, runner_source)
+    assert output.startswith(
         f"validated {fixture_count} fixtures; passed {case_count} cases"
     )
 
