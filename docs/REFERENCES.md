@@ -327,6 +327,16 @@ work. It supports the legitimacy of a separate one-next-observation planning
 operation, while `rtd-sensor` explicitly does **not** equate repeated greedy
 one-step recommendations with a jointly optimized multi-run design.
 
+National Institute of Standards and Technology. (n.d.). *Data analysis and
+model validation*. NIST/SEMATECH Engineering Statistics Handbook, section 2.3.6.5.
+https://www.itl.nist.gov/div898/handbook/mpc/section3/mpc365.htm
+
+**Project use:** Calibration model adequacy requires checking measured responses
+and residuals. The prospective planner has neither, so its uncertainty estimates
+assume that the polynomial applies across all included observations. Retaining
+and flagging completed runs outside the nominal sensitivity domain is a project
+decision based on the separate roles of observation and prediction temperatures.
+
 National Institute of Standards and Technology. (n.d.). *What is a computer-aided
 design?* NIST/SEMATECH Engineering Statistics Handbook, section 5.5.2.
 https://www.itl.nist.gov/div898/handbook/pri/section5/pri52.htm

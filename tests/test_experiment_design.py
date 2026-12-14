@@ -5,7 +5,10 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
+from dataclasses import FrozenInstanceError
 from decimal import Decimal, localcontext
+from fractions import Fraction
 
 import pytest
 
@@ -14,6 +17,8 @@ from rtd_sensor import pt100
 from rtd_sensor._experiment_design import (
     _full_range_maximum_predicted_temperature_uncertainty,
     _OperatingPriorityInterval,
+    _plan_next_observation,
+    _PlanningRun,
     _prospective_polynomial_covariance,
     _ProspectivePolynomialCovariance,
     _score_polynomial_design,
@@ -22,6 +27,7 @@ from rtd_sensor._experiment_design import (
     _sensitivity_weighted_trace_objective,
     _stationary_roots_in_interval,
 )
+from rtd_sensor._protocols import RTDUncertaintyModel
 from rtd_sensor.exceptions import RTDExperimentDesignError
 from rtd_sensor.fitting import CalibrationObservation, fit_polynomial
 from rtd_sensor.models import (
@@ -1448,6 +1454,9 @@ def test_trace_score_rejects_nonfinite_products() -> None:
         normalized_estimated_error_matrix=((0.0, 0.0), (0.0, 0.0)),
         parameter_names=("a0", "a1"),
         reference_temperature_c=0.0,
+        priority_intervals=(_OperatingPriorityInterval(-1.0, 1.0, 0.5),),
+        sensitivity_breakpoints_c=(),
+        analytical_pieces=None,
         priority_normalization_c=1.0,
         structural_partition_c=(-1.0, 1.0),
         accepted_subinterval_count=1,
@@ -1725,3 +1734,436 @@ def test_trace_objective_for_small_but_representable_scale_is_positive() -> None
     # Analytic: diag(cov) ~ 5e-101 each; diag(M) = 1e-200, 1e-200/3.
     expected = 5e-101 * 1e-200 * (1.0 + 1.0 / 3.0)
     assert math.isclose(result.objective_variance_c2, expected, rel_tol=1e-9)
+
+
+def _unit_range_plan(
+    existing: Sequence[_PlanningRun],
+    candidates: Sequence[_PlanningRun],
+    *,
+    degree: int = 1,
+    repeat_policy: experiment_design._RepeatPolicy = "repeats_allowed",
+    model: RTDUncertaintyModel | None = None,
+    priorities: tuple[_OperatingPriorityInterval, ...] = (
+        _OperatingPriorityInterval(-1, 1, 1),
+    ),
+    breakpoints: tuple[float, ...] = (),
+) -> experiment_design._NextObservationPlan:
+    return _plan_next_observation(
+        model if model is not None else _ConstantSensitivityModel(1.0),
+        existing_runs=existing,
+        candidates=candidates,
+        degree=degree,
+        repeat_policy=repeat_policy,
+        fitted_minimum_temperature_c=-1,
+        fitted_maximum_temperature_c=1,
+        nominal_minimum_temperature_c=-2,
+        nominal_maximum_temperature_c=2,
+        priority_intervals=priorities,
+        sensitivity_breakpoints_c=breakpoints,
+    )
+
+
+def _exact_linear_objective(runs: Sequence[_PlanningRun]) -> float:
+    # For unit sensitivity and uniform priority on [-1,1], integrate the
+    # weighted straight-line prediction variance (D - 2BT + AT²)/(AD - B²)
+    # directly. A, B, D are the three independent information entries.
+    a = b = d = Fraction(0)
+    for run in runs:
+        t = Fraction(run.temperature_c)
+        w = 1 / Fraction(run.standard_uncertainty_ohms) ** 2
+        a += w
+        b += w * t
+        d += w * t**2
+    return float((d + a / 3) / (a * d - b**2))
+
+
+@pytest.mark.parametrize("policy", ["repeats_allowed", "distinct_only"])
+def test_next_observation_exhaustive_against_exact_linear_reference(
+    policy: experiment_design._RepeatPolicy,
+) -> None:
+    # Replicates have different uncertainties. A third run at 1 competes
+    # using its own prospective u(R), independent of both historical values.
+    existing = [_PlanningRun(1, 3), _PlanningRun(-1, 1), _PlanningRun(1, 2)]
+    candidates = [
+        _PlanningRun(1, 0.5),
+        _PlanningRun(2, 2),
+        _PlanningRun(0, 1),
+        _PlanningRun(-2, 1),
+    ]
+    plan = _unit_range_plan(existing, candidates, repeat_policy=policy)
+    assert plan == _unit_range_plan(
+        existing[::-1], candidates[::-1], repeat_policy=policy
+    )
+    evidence = plan.evidence
+    assert evidence.existing_runs == tuple(sorted(existing))
+    assert evidence.repeat_policy == policy
+    assert evidence.degree == 1
+    assert evidence.fitted_model_family == "polynomial"
+    assert evidence.baseline.trace is not None
+    baseline = _exact_linear_objective(existing)
+    assert evidence.baseline.trace.objective_variance_c2 == pytest.approx(baseline)
+    assert tuple(c.candidate for c in evidence.comparisons) == tuple(sorted(candidates))
+    expected = {}
+    for row in evidence.comparisons:
+        assert row.is_repeat == (row.candidate.temperature_c == 1)
+        augmented = row.augmented
+        assert augmented.covers_complete_fitted_range
+        assert augmented.distinct_temperature_count == (2 if row.is_repeat else 3)
+        if row.is_repeat and policy == "distinct_only":
+            assert augmented.rejection_reason == "repeat_disallowed"
+            assert not augmented.admissible
+            assert augmented.scaled_system_condition_number is None
+            assert row.objective_reduction_c2 is row.rms_reduction_c is None
+            continue
+        objective = _exact_linear_objective([*existing, row.candidate])
+        expected[row.candidate] = objective
+        assert augmented.admissible
+        assert augmented.rejection_reason is None
+        assert augmented.scaled_system_condition_number is not None
+        assert augmented.trace is not None
+        assert augmented.trace.objective_variance_c2 == pytest.approx(
+            objective, rel=1e-14
+        )
+        assert row.objective_reduction_c2 == pytest.approx(
+            baseline - objective, rel=1e-14
+        )
+        assert row.rms_reduction_c == pytest.approx(
+            math.sqrt(baseline) - math.sqrt(objective), rel=1e-14
+        )
+    assert plan.best_candidates == (min(expected, key=expected.__getitem__),)
+    selected = evidence.selected.score
+    if policy == "repeats_allowed":
+        assert plan.best_candidates == (_PlanningRun(1, 0.5),)
+        assert selected.standard_uncertainties_ohms == (1, 0.5, 2, 3)
+    else:
+        assert plan.best_candidates == (_PlanningRun(0, 1),)
+    assert selected.trace.objective_variance_c2 == pytest.approx(min(expected.values()))
+
+
+def test_next_observation_exact_ties_and_one_ulp_differences() -> None:
+    # In exact arithmetic J=1/2 throughout [-1,1] for this augmentation.
+    # In binary64 the center and right endpoint tie, despite different
+    # conditioning and repeat status. An interior point scores one ULP lower.
+    existing = (_PlanningRun(-1, 1), _PlanningRun(1, 1))
+    center = _PlanningRun(0, 1)
+    right = _PlanningRun(1, 1)
+    tied = _unit_range_plan(existing, [right, center])
+    assert tied.best_candidates == (center, right)
+    assert tied == _unit_range_plan(existing[::-1], [center, right])
+    assert tied.evidence.selected.score.run_temperatures_c == (-1, 0, 1)
+    first, second = tied.evidence.comparisons
+    assert first.augmented.scaled_system_condition_number != (
+        second.augmented.scaled_system_condition_number
+    )
+    # A higher-temperature candidate can win by a single ULP as well.
+    interior = _PlanningRun(0.1, 1)
+    close = _unit_range_plan(existing, [center, interior, right])
+    assert close.best_candidates == (interior,)
+    assert close.evidence.selected.score.trace.objective_variance_c2 == math.nextafter(
+        tied.evidence.selected.score.trace.objective_variance_c2, 0.0
+    )
+
+
+def test_next_observation_identifiability_and_incomplete_span() -> None:
+    plan = _unit_range_plan(
+        [_PlanningRun(0, 1), _PlanningRun(0, 2), _PlanningRun(-1, 1)],
+        [_PlanningRun(0, 0.001), _PlanningRun(0.5, 1), _PlanningRun(2, 10)],
+        degree=2,
+    )
+    evidence = plan.evidence
+    assert evidence.baseline.rejection_reason == "insufficient_distinct_temperatures"
+    repeat, incomplete, complete = evidence.comparisons
+    assert repeat.is_repeat
+    assert repeat.augmented.rejection_reason == "insufficient_distinct_temperatures"
+    assert repeat.augmented.distinct_temperature_count == 2
+    assert not repeat.augmented.admissible
+    assert incomplete.augmented.admissible
+    assert not incomplete.augmented.covers_complete_fitted_range
+    assert complete.augmented.covers_complete_fitted_range
+    assert all(
+        row.objective_reduction_c2 is None and row.rms_reduction_c is None
+        for row in evidence.comparisons
+    )
+    assert plan.best_candidates == (incomplete.candidate,)
+    assert not evidence.selected.score.covers_complete_fitted_range
+    assert evidence.selected.score.covariance.reference_temperature_c == 0
+    assert evidence.selected.score.covariance.scaled_temperature_center_c == -0.25
+
+
+def test_next_observation_can_repair_ill_conditioned_baseline() -> None:
+    plan = _unit_range_plan(
+        [_PlanningRun(t, 1) for t in (0, 1e-12, 1)],
+        [_PlanningRun(1e-15, 1), _PlanningRun(0.5, 1)],
+        degree=2,
+    )
+    rejected, repaired = plan.evidence.comparisons
+    for design in (plan.evidence.baseline, rejected.augmented):
+        assert design.rejection_reason == "ill_conditioned"
+        assert design.scaled_system_condition_number is not None
+        assert design.scaled_system_condition_number > 1e10
+        assert design.trace is None
+    assert plan.best_candidates == (repaired.candidate,)
+    assert repaired.objective_reduction_c2 is repaired.rms_reduction_c is None
+
+
+def test_next_observation_rejects_numerical_rank_loss_and_all_invalid() -> None:
+    existing = [_PlanningRun(-1, 1), _PlanningRun(0, 1)]
+    # The two distinct near-zero temperatures coincide after scaling.
+    collapsed = _PlanningRun(-1e-24, 1)
+    good = _PlanningRun(1, 1)
+    plan = _unit_range_plan(existing, [collapsed, good], degree=2)
+    assert plan.best_candidates == (good,)
+    bad = plan.evidence.comparisons[0].augmented
+    assert bad.distinct_temperature_count == 3
+    assert bad.rejection_reason == "rank_deficient"
+    assert bad.scaled_system_condition_number is None
+    with pytest.raises(RTDExperimentDesignError, match="No candidate"):
+        _unit_range_plan(existing, [collapsed, _PlanningRun(-1e-12, 1)], degree=2)
+
+
+def test_next_observation_unscorable_candidate_fails_whole_search() -> None:
+    # An arithmetic failure is not evidence that an earlier candidate won.
+    with pytest.raises(RTDExperimentDesignError, match="weighting range"):
+        _unit_range_plan(
+            [_PlanningRun(-1, 1), _PlanningRun(1, 1)],
+            [_PlanningRun(0, 1), _PlanningRun(1, 1e-200)],
+        )
+
+
+def test_next_observation_retains_external_history_and_freezes_evidence() -> None:
+    model = _ConstantSensitivityModel(1)
+    existing = [_PlanningRun(3, 1), _PlanningRun(-3, 2), _PlanningRun(0, 1)]
+    candidates = [_PlanningRun(t, 1) for t in (-2, -1, 0, 1, 2)]
+    expected = _exact_linear_objective(existing)
+    plan = _unit_range_plan(existing, candidates, model=model, breakpoints=(-1.5, 0.25))
+    evidence = plan.evidence
+    assert evidence.existing_runs_outside_nominal_domain == (
+        _PlanningRun(-3, 2),
+        _PlanningRun(3, 1),
+    )
+    assert evidence.baseline.trace is not None
+    assert evidence.baseline.trace.objective_variance_c2 == pytest.approx(expected)
+    assert evidence.moment.sensitivity_breakpoints_c == (-1.5, 0.25)
+    assert evidence.moment.structural_partition_c == (-1, 0.25, 1)
+    assert evidence.moment.analytical_pieces is None
+    assert evidence.selected.full_range_maximum.status == "not_established"
+    assert len(model.evaluated_temperatures) == 62  # once per node for two pieces
+    assert all(-1 <= t <= 1 for t in model.evaluated_temperatures)
+    assert any("polynomial" in assumption for assumption in evidence.assumptions)
+    assert any("independent" in assumption for assumption in evidence.assumptions)
+    assert any(
+        "Reference-temperature" in assumption for assumption in evidence.assumptions
+    )
+    frozen = hash(plan)
+    existing.clear()
+    candidates.clear()
+    model.sensitivity_celsius_per_ohm = -1
+    assert hash(plan) == frozen
+    assert len(evidence.existing_runs) == 3
+    assert len(evidence.comparisons) == 5
+    assert evidence.moment.moment_matrix[0][0] == pytest.approx(1)
+    with pytest.raises(FrozenInstanceError):
+        evidence.degree = 2  # type: ignore[misc]
+
+
+def test_next_observation_honors_priorities_and_known_knots() -> None:
+    # The sensitivity changes at 0 without a caller-provided breakpoint.
+    # With both endpoints observed, the local variance after repeating +1
+    # is ((1-T)^2 + (1+T)^2/2)/4 before sensitivity weighting.
+    model = TabulatedRTDModel(
+        points=(
+            TabulatedRTDPoint(temperature_c=-2, resistance_ohms=98),
+            TabulatedRTDPoint(temperature_c=0, resistance_ohms=100),
+            TabulatedRTDPoint(temperature_c=2, resistance_ohms=101),
+        )
+    )
+    existing = [_PlanningRun(-1, 1), _PlanningRun(1, 1)]
+    candidates = [*existing, _PlanningRun(0, 1)]
+    plan = _unit_range_plan(existing, candidates, model=model)
+    assert plan.best_candidates == (_PlanningRun(1, 1),)
+    evidence = plan.evidence
+    assert evidence.moment.structural_partition_c == (-1, 0, 1)
+    assert evidence.moment.sensitivity_breakpoints_c == ()
+    assert evidence.moment.sensitivity_evaluation_count == 62
+    assert evidence.moment.analytical_pieces is not None
+    assert len(evidence.moment.analytical_pieces) == 2
+    # Integrals over the halves are 5/8 and 3/8 for unit sensitivity.
+    assert evidence.selected.score.trace.objective_variance_c2 == pytest.approx(
+        (5 / 8 + 4 * 3 / 8) / 2
+    )
+    priorities = (
+        _OperatingPriorityInterval(-1, 0, 3),
+        _OperatingPriorityInterval(0, 1, 0),
+    )
+    left = _unit_range_plan(existing, candidates, model=model, priorities=priorities)
+    assert left.best_candidates == (_PlanningRun(-1, 1),)
+    assert left.evidence.moment.priority_intervals == priorities
+    assert left.evidence.moment.sensitivity_evaluation_count == 31
+    assert left.evidence.selected.score.trace.objective_variance_c2 == pytest.approx(
+        3 / 8
+    )
+    # The unoptimized right half still determines the full-range maximum.
+    maximum = left.evidence.selected.full_range_maximum
+    assert maximum.status == "established"
+    assert maximum.maximum_standard_uncertainty_c == pytest.approx(2.0)
+    assert maximum.locations[0].temperature_c == 1.0
+
+
+def test_next_observation_high_degree_against_decimal_enumeration() -> None:
+    existing = [
+        _PlanningRun(t, 0.01) for t in sorted(set(_near_guardrail_temperatures(0.0)))
+    ]
+    candidates = [_PlanningRun(t, 0.01) for t in (1e-8, 2.5e-6, 0.05, -0.1, 0.15)]
+    plan = _unit_range_plan(existing, candidates, degree=12)
+    objectives = {}
+    for row in plan.evidence.comparisons:
+        if row.candidate.temperature_c == 1e-8:
+            assert row.augmented.rejection_reason == "ill_conditioned"
+            continue
+        runs = [*existing, row.candidate]
+        with localcontext() as context:
+            context.prec = 160
+            _, objective = _decimal_degree_12_reference(
+                tuple(r.temperature_c for r in runs),
+                tuple(r.standard_uncertainty_ohms for r in runs),
+                reference_temperature_c=0.0,
+                operating_half_range_c=1.0,
+            )
+        objectives[row.candidate] = objective
+        assert row.augmented.trace is not None
+        assert (
+            _relative_objective_error(
+                row.augmented.trace.objective_variance_c2, objective
+            )
+            < 5e-7
+        )
+    assert plan.best_candidates == (min(objectives, key=objectives.__getitem__),)
+
+
+@pytest.mark.parametrize(
+    "temperature, uncertainty, error",
+    [
+        (math.inf, 1, ValueError),
+        (10**400, 1, ValueError),
+        (math.nan, 1, ValueError),
+        (True, 1, TypeError),
+        (1, 0, ValueError),
+        (1, -1, ValueError),
+        (1, math.nan, ValueError),
+        (1, math.inf, ValueError),
+        (1, False, TypeError),
+    ],
+)
+def test_planning_run_requires_finite_temperature_and_positive_uncertainty(
+    temperature: float,
+    uncertainty: float,
+    error: type[Exception],
+) -> None:
+    with pytest.raises(error):
+        _PlanningRun(temperature, uncertainty)
+
+
+@pytest.mark.parametrize(
+    "existing, candidates, degree, policy, message",
+    [
+        ([], [1], 1, "repeats_allowed", "shortfall of 1"),
+        ([0, 0], [1], 3, "repeats_allowed", "shortfall of 2"),
+        ([0], [], 1, "repeats_allowed", "At least one candidate"),
+        ([0], [-0.0, 0.0], 1, "repeats_allowed", "must be unique"),
+        ([0], [0], 1, "repeats_allowed", "every candidate is a repeat"),
+        ([0, 1], [1, 0], 1, "distinct_only", "every candidate is a repeat"),
+        ([0], [-3, 1], 1, "repeats_allowed", "nominal-sensitivity domain"),
+        ([0], [1, 3], 1, "repeats_allowed", "nominal-sensitivity domain"),
+    ],
+)
+def test_next_observation_preflight_precedes_integration(
+    existing: list[float],
+    candidates: list[float],
+    degree: int,
+    policy: experiment_design._RepeatPolicy,
+    message: str,
+) -> None:
+    model = _ConstantSensitivityModel(1)
+    with pytest.raises(RTDExperimentDesignError, match=message):
+        _unit_range_plan(
+            [_PlanningRun(t, 1) for t in existing],
+            [_PlanningRun(t, u) for u, t in enumerate(candidates, start=1)],
+            degree=degree,
+            repeat_policy=policy,
+            model=model,
+        )
+    assert not model.evaluated_temperatures
+
+
+def test_next_observation_rejects_invalid_policy_and_run_types() -> None:
+    with pytest.raises(ValueError, match="repeat_policy"):
+        _unit_range_plan([], [], repeat_policy="auto")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="_PlanningRun"):
+        _unit_range_plan([], [(0, 1)])  # type: ignore[list-item]
+
+
+def test_next_observation_respects_package_domain_and_third_party_errors() -> None:
+    existing = [_PlanningRun(0, 1)]
+    candidates = [_PlanningRun(1, 1)]
+    narrowed = IEC60751RTDModel(
+        r0_ohms=100, minimum_temperature_c=-1, maximum_temperature_c=1
+    )
+    with pytest.raises(RTDExperimentDesignError, match="nominal-model range"):
+        _unit_range_plan(existing, candidates, model=narrowed)
+
+    failure = ValueError("third-party sensitivity error")
+
+    class BrokenModel(_ConstantSensitivityModel):
+        def temperature_sensitivity_celsius_per_ohm(
+            self, temperature_c: float
+        ) -> float:
+            raise failure
+
+    with pytest.raises(ValueError) as caught:
+        _unit_range_plan(existing, candidates, model=BrokenModel(1))
+    assert caught.value is failure
+
+
+def test_next_observation_cannot_win_with_underflowed_covariance() -> None:
+    # u² rounds to the smallest subnormal. The two endpoint runs give
+    # parameter variances u²/2, which must never be scored as zero.
+    tiny = 2.3e-162
+    with pytest.raises(RTDExperimentDesignError, match="covariance is not finitely"):
+        _unit_range_plan([_PlanningRun(-1, tiny)], [_PlanningRun(1, tiny)])
+
+
+def test_design_score_rejects_different_range_with_same_midpoint() -> None:
+    with pytest.raises(
+        RTDExperimentDesignError, match="match the complete fitted range"
+    ):
+        _score_polynomial_design(
+            (-2, 2),
+            (1, 1),
+            degree=1,
+            fitted_minimum_temperature_c=-2,
+            fitted_maximum_temperature_c=2,
+            moment=_unit_interval_moment(1),
+        )
+
+
+def test_next_observation_freezes_branches_and_computes_maximum_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    branches = Mock(wraps=experiment_design._package_sensitivity_pieces)
+    maximum = Mock(wraps=experiment_design._maximum_from_pieces)
+    monkeypatch.setattr(experiment_design, "_package_sensitivity_pieces", branches)
+    monkeypatch.setattr(experiment_design, "_maximum_from_pieces", maximum)
+    plan = _unit_range_plan(
+        [_PlanningRun(-1, 1), _PlanningRun(1, 1)],
+        [_PlanningRun(i / 10, 1) for i in range(-20, 21)],
+        model=pt100,
+    )
+    evidence = plan.evidence
+    assert len(evidence.comparisons) == 41
+    assert evidence.moment.structural_partition_c == (-1, 0, 1)
+    branches.assert_called_once()
+    maximum.assert_called_once_with(
+        evidence.selected.score.covariance, evidence.moment.analytical_pieces
+    )

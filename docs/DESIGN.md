@@ -1521,6 +1521,20 @@ residuals, or acquisition context; the caller explicitly supplies it. Prospectiv
 candidate uncertainty remains a separate assumption and is not inherited from an
 existing run at the same temperature.
 
+The private one-step planner keeps completed runs outside the declared nominal
+sensitivity domain and lists them in ``existing_runs_outside_nominal_domain``.
+These runs contribute weighted polynomial rows. Only the fitted range needs
+nominal sensitivity evaluations, and the fitted range and every new candidate
+must remain inside the declared domain. The caller must justify using one
+polynomial across the entire observation span. A lower predicted variance can
+coexist with larger bias when the polynomial is inadequate. Checking the measured
+responses and residuals remains a separate validation step (NIST/SEMATECH
+section 2.3.6.5, cited in `docs/REFERENCES.md`).
+
+For one-step planning, ``distinct_only`` constrains the new run. Existing
+replicates always remain in the information matrix. A repeat of an existing
+temperature must use the prospective uncertainty supplied with the candidate.
+
 Adaptive planning in response to surprising realized resistances, residuals,
 outliers, apparent model inadequacy, or newly discovered heteroscedasticity is a
 legitimate but separate future model-checking capability. The initial planner remains
@@ -1590,6 +1604,11 @@ A design that violates the existing fitting guardrail is inadmissible; it does n
 receive a large objective penalty and continue competing. For one-step planning,
 every candidate is examined and the planner can conclusively report when no supplied
 candidate yields an identifiable, numerically acceptable augmentation.
+
+The private planner records rank loss and excessive conditioning as candidate
+rejections. If an otherwise eligible design cannot be scored because of arithmetic
+failure, the comparison fails. Silently skipping that design could exclude the
+best candidate.
 
 No caller-selected replacement condition threshold is exposed in the initial
 planner. Callers may inspect the retained condition number and apply their own

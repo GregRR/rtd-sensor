@@ -556,6 +556,18 @@ def _effective_weights(
     return "unweighted", None
 
 
+class _IllConditionedSystem(RTDFitError):
+    """Retain the unrounded diagnostic for rejected experiment designs."""
+
+    def __init__(self, condition_number: float) -> None:
+        self.condition_number = condition_number
+        super().__init__(
+            "Scaled calibration system is severely ill-conditioned "
+            f"(condition diagnostic {condition_number:.6g} exceeds "
+            f"{_MAX_SCALED_SYSTEM_CONDITION_NUMBER:.6g})"
+        )
+
+
 def _householder_qr_upper(
     matrix: list[list[float]],
     vector: list[float] | None = None,
@@ -618,11 +630,7 @@ def _householder_qr_upper(
     if not math.isfinite(condition_number):
         raise RTDFitError("Calibration observations are rank deficient")
     if condition_number > _MAX_SCALED_SYSTEM_CONDITION_NUMBER:
-        raise RTDFitError(
-            "Scaled calibration system is severely ill-conditioned "
-            f"(condition diagnostic {condition_number:.6g} exceeds "
-            f"{_MAX_SCALED_SYSTEM_CONDITION_NUMBER:.6g})"
-        )
+        raise _IllConditionedSystem(condition_number)
 
     return (
         tuple(tuple(value for value in row) for row in upper),
@@ -635,7 +643,11 @@ def _householder_least_squares(
     matrix: list[list[float]],
     vector: list[float],
 ) -> tuple[tuple[float, ...], float, tuple[tuple[float, ...], ...]]:
-    upper, condition_number, transformed_rhs = _householder_qr_upper(matrix, vector)
+    try:
+        upper, condition_number, transformed_rhs = _householder_qr_upper(matrix, vector)
+    except _IllConditionedSystem as error:
+        # Keep the planner's diagnostic exception private to the QR layer.
+        raise RTDFitError(str(error)) from None
     assert transformed_rhs is not None
 
     coefficients = _back_substitute(
