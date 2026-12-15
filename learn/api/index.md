@@ -25,6 +25,7 @@ pre-0.4.0 installation.
 - [`batch`](batch.md)
 - [`catalog`](catalog.md)
 - [`exceptions`](exceptions.md)
+- [`experiment_design`](experiment-design.md)
 - [`fitting`](fitting.md)
 - [`measurement`](measurement.md)
 - [`models`](models.md)

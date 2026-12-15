@@ -1209,14 +1209,26 @@ No universal residual acceptance criterion is encoded: the retained residual,
 chi-square, repeatability, and geometry diagnostics are evidence for a caller's
 experiment-specific requirement rather than a package-defined pass/fail rule.
 
-#### Provisional 0.9.0 calibration experiment design
+#### 0.9.0 calibration experiment design
 
-This section records the **provisional scientific and numerical contract** for the
-0.9.0 calibration experiment planner. It is intentionally being reviewed before a
-public API or production implementation is frozen. The initial implementation is a
-planning and analysis layer only: it recommends calibration temperatures and reports
-prospective fitted-model uncertainty; it does not control baths, bridges, ADCs,
-current sources, GPIO, acquisition hardware, or other experimental equipment.
+The public `rtd_sensor.experiment_design` module plans polynomial calibrations
+from a finite candidate set. Its frozen `PolynomialDesignRequest` validates and
+retains the shared inputs. Supply the nominal model separately to each operation.
+This keeps model state out of the request, and lets each result freeze the
+numerical state obtained at call time.
+
+- `plan_complete_design(model, request, *, run_count)` jointly selects all runs.
+- `plan_next_observation(model, request, *, existing_runs)` evaluates one
+  addition to an existing experiment.
+- `plan_run_budget_profile(model, request, *, minimum_run_count, maximum_run_count)`
+  independently solves the inclusive range of budgets.
+
+The same request is accessible as `plan.evidence.request` and
+`profile.request`. A profile shares a single moment matrix across all searched
+budgets. Individual calls reevaluate the supplied model. Users comparing calls
+must ensure the model state remains appropriate. The planner provides numerical
+recommendations and leaves acquisition and execution order to the caller.
+See the [public API reference](../learn/api/experiment-design.md).
 
 The initial fitted-model family is the existing polynomial calibration model. A
 nominal RTD model is nevertheless required because the design criterion translates
@@ -1233,9 +1245,8 @@ an integration region are variously called **I-optimal** or **V-optimal**. This
 project uses **I-optimal** consistently for the continuous integrated criterion so
 it is not confused with the discrete V-optimal terminology used in the NIST
 Engineering Statistics Handbook. This is a terminology choice for clarity, not a
-claim that ``V-optimal`` is an incorrect name in the broader literature. The same
-terminology note should appear in the user-facing calibration-design documentation
-and API reference when that planner becomes public.
+claim that ``V-optimal`` is an incorrect name in the broader literature. The
+user guide and API reference explain both names.
 
 For a polynomial fit with parameter vector ``theta`` and basis vector ``phi(T)``, let
 ``C_theta`` be the prospective fitted-parameter covariance. The prospective
@@ -1387,9 +1398,20 @@ This follows the standard computer-aided design framing in which treatment runs 
 chosen from a caller-defined candidate set. The initial 0.9.0 planner does not perform
 continuous arbitrary-temperature optimization.
 
-A separate deterministic convenience helper may materialize an explicit candidate
-list from a range and spacing. The generated values must be retained as the actual
-candidate evidence; no hidden scoring grid may influence a recommendation.
+`candidate_grid` materializes `CalibrationRun` values from a range, positive
+spacing and a common absolute standard uncertainty. It includes the exact
+endpoints even when that shortens the last step. Each interior temperature is
+computed from the lower bound and integer step index using exact rational
+arithmetic on the shortest decimal spellings of the validated floats. This
+avoids cumulative binary rounding and tolerance-dependent endpoint snapping.
+Indistinguishable binary64 temperatures are rejected.
+
+The helper checks the count before allocating. Its 100,001-candidate ceiling
+allows 0.01 °C steps over 1,000 °C and bounds accidental allocations from
+very small spacings. On the benchmark CPython arm64 system the resulting
+tuple, run records and individual temperature floats take about 8 MB with
+one shared uncertainty value. This helper limit leaves explicitly supplied
+candidate lists and the exhaustive design-count limit independent.
 
 Each candidate temperature is unique and carries the absolute resistance standard
 uncertainty anticipated for **one new observation** at that temperature. A convenience
@@ -1521,7 +1543,7 @@ residuals, or acquisition context; the caller explicitly supplies it. Prospectiv
 candidate uncertainty remains a separate assumption and is not inherited from an
 existing run at the same temperature.
 
-The private one-step planner keeps completed runs outside the declared nominal
+The one-step planner keeps completed runs outside the declared nominal
 sensitivity domain and lists them in ``existing_runs_outside_nominal_domain``.
 These runs contribute weighted polynomial rows. Only the fitted range needs
 nominal sensitivity evaluations, and the fitted range and every new candidate
@@ -1580,6 +1602,10 @@ object construction continues to use ordinary ``ValueError`` in the same style a
 ``CalibrationObservation``. ``RTDExperimentDesignError`` covers structural
 infeasibility, inability to obtain an identifiable/numerically admissible planned
 design, deterministic quadrature failure, and the exhaustive-search resource limit.
+The single complete-design operation distinguishes `RTDExperimentDesignLimitError`
+from `RTDNoAdmissibleDesignError`. Both are subclasses of `RTDExperimentDesignError`
+and retain the exact design-space counts. The first records the applicable
+limit, and the second records QR rejection counts.
 Third-party model exceptions continue to propagate unchanged rather than being
 translated into package-owned planning failures.
 
@@ -1605,7 +1631,7 @@ receive a large objective penalty and continue competing. For one-step planning,
 every candidate is examined and the planner can conclusively report when no supplied
 candidate yields an identifiable, numerically acceptable augmentation.
 
-The private planner records rank loss and excessive conditioning as candidate
+The planner records rank loss and excessive conditioning as candidate
 rejections. If an otherwise eligible design cannot be scored because of arithmetic
 failure, the comparison fails. Silently skipping that design could exclude the
 best candidate.
@@ -1660,7 +1686,7 @@ Delta J_N* = J_N* - J_(N+1)*
 The ``N + 1`` design need not contain the ``N`` design. A budget profile must not be
 constructed by greedily appending a point to the preceding row.
 
-The private profile accepts inclusive integer bounds. Both must allow at least
+The profile accepts inclusive integer bounds. Both must allow at least
 ``degree + 1`` runs, and the upper bound cannot exceed the candidate count under
 ``distinct_only``. A single budget is valid. Every search uses the same frozen
 candidate table, sensitivity moment matrix, priorities and planning basis.
@@ -1858,7 +1884,7 @@ over the tested cases, with no universal error guarantee near the QR limit.
 If the exact objectives are non-increasing and each relative error is at most
 ``e``, the earlier computed score divided by the later score is at least
 ``(1 - e)/(1 + e)``. The fractional increase relative to the later score
-therefore cannot exceed ``2e/(1 + e)``. The private profile uses the slightly
+therefore cannot exceed ``2e/(1 + e)``. The profile uses the slightly
 larger fixed allowance ``_BUDGET_RELATIVE_ALLOWANCE = 1e-6`` and checks for
 
 ```text
@@ -2148,7 +2174,7 @@ multisets. The search generator then visits each structurally eligible canonical
 design exactly once in lexicographic order. Rank/conditioning feasibility is checked
 before ``J_T`` is evaluated.
 
-The private implementation evaluates the repeated-run sum by complement. Let
+The implementation evaluates the repeated-run sum by complement. Let
 ``B(m) = C(m + N - 1, N)`` count all multisets from ``m`` candidates. Removing
 the multisets that miss either endpoint group and then removing supports too
 small to identify the polynomial gives
@@ -2172,14 +2198,14 @@ provably inadmissible and must not cause a false resource-limit rejection.
 
 Complete-design planning in the initial release is intentionally a **small curated
 candidate-set** capability, not a promise to optimize dense 1–5 °C grids across
-hundreds of degrees. The range/spacing convenience helper may materialize a candidate
+hundreds of degrees. The `candidate_grid` helper may materialize a candidate
 list that is perfectly valid for one-step planning yet too large for exhaustive joint
 planning; in that case the complete-design operation fails explicitly at its search
 limit rather than silently thinning the grid. The intended launch scale is candidate
 sets in the low tens with run budgets in the single digits to low teens, subject to
 the actual structurally eligible design count.
 
-The private optimizer sets ``_MAX_COMPLETE_DESIGNS = 20_000`` per requested run
+The optimizer sets ``_MAX_COMPLETE_DESIGNS = 20_000`` per requested run
 budget. The benchmark below covers the supported CPython versions on macOS
 arm64. Each cell reports elapsed seconds for one complete search, including
 preflight, moment integration, all QR and objective evaluations, and the selected
@@ -2231,7 +2257,7 @@ global optimum. Together they support the conservative exhaustive-only initial
 scope without requiring those heuristic-search policies to be frozen before they
 are needed.
 
-The private optimizer verifies that the counts of admissible, rank-deficient,
+The optimizer verifies that the counts of admissible, rank-deficient,
 and ill-conditioned designs sum to the preflight count. A failed numerical
 evaluation or an incomplete enumeration aborts the search because either could
 conceal a better design. Successful evidence retains those counts, the canonical
@@ -2253,7 +2279,7 @@ search ceiling is exceeded, all larger run budgets also exceed it. Budget-profil
 evidence and iteration logic must reflect this difference explicitly so a hole in a
 distinct-only profile is not mistaken for an internal error.
 
-The private profile applies the limit separately at each budget. A
+The profile applies the limit separately at each budget. A
 ``search_limit_exceeded`` row retains raw and eligible counts at its starting
 budget. Its inclusive ``search_limit_through_run_count`` is the same budget for
 distinct-only searches and the requested maximum for repeats. This represents

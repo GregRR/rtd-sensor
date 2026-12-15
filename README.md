@@ -73,6 +73,7 @@ Only RTD characteristics whose equations, validity ranges, independent reference
 - convert ordered batches of temperatures or resistances without a NumPy dependency;
 - model or fit an individual IEC 60751 probe with a characterized R0;
 - use supplied custom Callendar–Van Dusen coefficients or fit selected `R0`/`A`/`B`/`C` parameters from calibration observations;
+- plan a polynomial calibration, select the next observation or compare run budgets (unreleased 0.9.0 API);
 - fit a validated polynomial RTD model from calibration observations while retaining auditable fit evidence;
 - retain calibration provenance and explicitly distinguish unmodeled reference-temperature uncertainty from resistance weighting;
 - serialize and reconstruct supported configurable or fitted models with a versioned portable definition;
@@ -307,6 +308,37 @@ R(T) = Rref × (1 + c1*x + c2*x² + ... + cn*xⁿ)
 The model analytically differentiates the polynomial, validates that resistance stays finite and positive, and locates derivative extrema to prove the characteristic remains strictly increasing over its declared range. Resistance-to-temperature conversion then uses dependency-free bounded bisection on that validated curve instead of an approximate inverse polynomial.
 
 Do not force a published piecewise or tabulated characteristic into this single-polynomial API. Use `PiecewisePolynomialRTDModel` for a source that publishes separate interval equations and `TabulatedRTDModel` when the authoritative source is a resistance/temperature table.
+
+## Plan a calibration experiment
+
+**Unreleased, targeting 0.9.0.** Choose a complete polynomial calibration from
+a finite set of temperatures. This example budgets six independent runs for
+a quadratic fit with uniform priority and 0.01 Ω standard uncertainty per run.
+
+```python
+from rtd_sensor import experiment_design as ed, pt100
+
+request = ed.PolynomialDesignRequest(
+    candidates=ed.candidate_grid(0, 100, spacing_c=25, standard_uncertainty_ohms=0.01),
+    degree=2,
+    repeat_policy="repeats_allowed",
+    fitted_minimum_temperature_c=0,
+    fitted_maximum_temperature_c=100,
+    nominal_minimum_temperature_c=0,
+    nominal_maximum_temperature_c=100,
+    priority_intervals=[ed.OperatingPriorityInterval(0, 100, 1)],
+)
+plan = ed.plan_complete_design(pt100, request, run_count=6)
+print([run.temperature_c for run in plan.runs])
+print(plan.weighted_rms_standard_uncertainty_c)
+```
+
+The allocation is 0, 50, 50, 50, 100 and 100 °C. The predicted fitted-curve RMS
+standard uncertainty is about 0.01593 °C. The nominal Pt100 model supplies
+temperature sensitivity. Use `plan_next_observation` for an experiment in
+progress and `plan_run_budget_profile` to compare independently optimized
+budgets. See the [planning guide](learn/documentation/custom-models/calibration-fitting.md#plan-a-calibration)
+and [API reference](learn/api/experiment-design.md) for assumptions and limits.
 
 ## Calibration fitting
 

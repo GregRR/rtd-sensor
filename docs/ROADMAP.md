@@ -203,31 +203,14 @@ measured in one medium or mounting condition transfers unchanged to another.
 
 ### 0.9.0 — calibration intelligence and pre-1.0 API freeze
 
-Use the fitting, covariance, and uncertainty foundation prospectively to help users
-design calibration experiments rather than only analyze completed calibrations. A
-first public calibration experiment designer should make its optimization objective
-explicit rather than claiming that one point set is universally "optimal."
-
-Planned capabilities include:
-
-- recommend calibration-point locations for a selected model family, operating
-  range, number of available points, and stated optimization criterion;
-- account for already measured calibration points and recommend a next-best point;
-- consider whether an additional distinct temperature or a repeated measurement at
-  an existing point better reduces the selected uncertainty criterion;
-- support user-prioritized operating intervals rather than assuming every
-  temperature in the range matters equally;
-- report expected conditioning and predicted fitted-curve uncertainty so the reason
-  for a recommendation is inspectable;
-- identify diminishing returns when additional calibration effort is unlikely to
-  improve the selected criterion materially; and
-- keep the output as a scientific experiment plan, not a controller for baths,
-  fixed-point cells, bridges, or other laboratory hardware.
-
-The initial experiment-design scope may be limited to polynomial models until the
-uncertainty and identifiability behavior of other fitting families is sufficiently
-well characterized. Published optimization criteria and their assumptions must be
-documented alongside the implementation.
+The development branch includes the public
+[calibration experiment design API](../learn/api/experiment-design.md).
+A frozen `PolynomialDesignRequest` supports complete designs, selection of
+one additional observation and comparison of exact run budgets. The planner
+uses sensitivity-weighted I-optimality over the declared fitted range with
+explicit candidate uncertainties, priorities and repeat policy. Evidence
+includes predicted fitted-curve uncertainty, conditioning and search limits.
+Acquisition and execution order remain outside the library.
 
 0.9.0 should also complete the currently deferred tabulated-model portable
 representation and conformance coverage, then perform a deliberate pre-1.0 review

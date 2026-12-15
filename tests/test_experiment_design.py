@@ -14,18 +14,12 @@ from unittest.mock import Mock
 
 import pytest
 
-import rtd_sensor._experiment_design as experiment_design
-from rtd_sensor import pt100
-from rtd_sensor._design_space import _complete_design_space, _CompleteDesignSpace
+import rtd_sensor._experiment_design as _numerics
+from rtd_sensor import exceptions, experiment_design, pt100
+from rtd_sensor._design_space import CompleteDesignSpace, _complete_design_space
 from rtd_sensor._experiment_design import (
     _full_range_maximum_predicted_temperature_uncertainty,
-    _OperatingPriorityInterval,
-    _plan_complete_design,
-    _plan_next_observation,
-    _plan_run_budget_profile,
-    _PlanningRun,
     _prospective_polynomial_covariance,
-    _ProspectivePolynomialCovariance,
     _score_polynomial_design,
     _selected_polynomial_design_diagnostics,
     _sensitivity_weighted_moment_matrix,
@@ -34,6 +28,15 @@ from rtd_sensor._experiment_design import (
 )
 from rtd_sensor._protocols import RTDUncertaintyModel
 from rtd_sensor.exceptions import RTDExperimentDesignError, RTDFitError
+from rtd_sensor.experiment_design import (
+    CalibrationRun,
+    OperatingPriorityInterval,
+    PolynomialDesignRequest,
+    ProspectivePolynomialCovariance,
+    plan_complete_design,
+    plan_next_observation,
+    plan_run_budget_profile,
+)
 from rtd_sensor.fitting import CalibrationObservation, fit_polynomial
 from rtd_sensor.models import (
     IEC60751RTDModel,
@@ -692,7 +695,7 @@ def test_moment_matrix_matches_closed_form_degree_12_constant_sensitivity() -> N
         fitted_maximum_temperature_c=2.0,
         nominal_minimum_temperature_c=-2.0,
         nominal_maximum_temperature_c=2.0,
-        priority_intervals=(_OperatingPriorityInterval(-2.0, 2.0, 3.0),),
+        priority_intervals=(OperatingPriorityInterval(-2.0, 2.0, 3.0),),
     )
     expected = _piecewise_constant_sensitivity_moment(
         ((-2.0, 2.0, 3.0, 0.25),),
@@ -723,7 +726,7 @@ def test_moment_matrix_matches_closed_form_degree_12_constant_sensitivity() -> N
 
 def test_moment_matrix_tabulated_breakpoint_matches_analytic_piecewise_result() -> None:
     from rtd_sensor._experiment_design import (
-        _OperatingPriorityInterval,
+        OperatingPriorityInterval,
         _sensitivity_weighted_moment_matrix,
     )
 
@@ -742,7 +745,7 @@ def test_moment_matrix_tabulated_breakpoint_matches_analytic_piecewise_result() 
         fitted_maximum_temperature_c=20.0,
         nominal_minimum_temperature_c=-10.0,
         nominal_maximum_temperature_c=20.0,
-        priority_intervals=(_OperatingPriorityInterval(-10.0, 20.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(-10.0, 20.0, 1.0),),
         sensitivity_breakpoints_c=(0.0,),
     )
     expected = _piecewise_constant_sensitivity_moment(
@@ -776,7 +779,7 @@ def test_moment_matrix_priority_scale_and_split_are_invariant() -> None:
         fitted_maximum_temperature_c=5.0,
         nominal_minimum_temperature_c=-5.0,
         nominal_maximum_temperature_c=5.0,
-        priority_intervals=(_OperatingPriorityInterval(-5.0, 5.0, 2.0),),
+        priority_intervals=(OperatingPriorityInterval(-5.0, 5.0, 2.0),),
     )
     scaled_and_split = _sensitivity_weighted_moment_matrix(
         model,
@@ -787,8 +790,8 @@ def test_moment_matrix_priority_scale_and_split_are_invariant() -> None:
         nominal_minimum_temperature_c=-5.0,
         nominal_maximum_temperature_c=5.0,
         priority_intervals=(
-            _OperatingPriorityInterval(-5.0, -1.0, 34.0),
-            _OperatingPriorityInterval(-1.0, 5.0, 34.0),
+            OperatingPriorityInterval(-5.0, -1.0, 34.0),
+            OperatingPriorityInterval(-1.0, 5.0, 34.0),
         ),
     )
 
@@ -825,8 +828,8 @@ def test_moment_matrix_skips_zero_weight_intervals() -> None:
         nominal_minimum_temperature_c=-1.0,
         nominal_maximum_temperature_c=1.0,
         priority_intervals=(
-            _OperatingPriorityInterval(-1.0, 0.0, 0.0),
-            _OperatingPriorityInterval(0.0, 1.0, 1.0),
+            OperatingPriorityInterval(-1.0, 0.0, 0.0),
+            OperatingPriorityInterval(0.0, 1.0, 1.0),
         ),
     )
 
@@ -849,8 +852,8 @@ def test_moment_matrix_rejects_incomplete_priority_partition() -> None:
             nominal_minimum_temperature_c=-1.0,
             nominal_maximum_temperature_c=1.0,
             priority_intervals=(
-                _OperatingPriorityInterval(-1.0, -0.25, 1.0),
-                _OperatingPriorityInterval(0.25, 1.0, 1.0),
+                OperatingPriorityInterval(-1.0, -0.25, 1.0),
+                OperatingPriorityInterval(0.25, 1.0, 1.0),
             ),
         )
 
@@ -868,7 +871,7 @@ def test_moment_matrix_rejects_fitted_range_outside_nominal_domain() -> None:
             fitted_maximum_temperature_c=2.0,
             nominal_minimum_temperature_c=-1.0,
             nominal_maximum_temperature_c=2.0,
-            priority_intervals=(_OperatingPriorityInterval(-2.0, 2.0, 1.0),),
+            priority_intervals=(OperatingPriorityInterval(-2.0, 2.0, 1.0),),
         )
 
 
@@ -885,21 +888,21 @@ def test_moment_matrix_rejects_nonpositive_nominal_sensitivity() -> None:
             fitted_maximum_temperature_c=1.0,
             nominal_minimum_temperature_c=-1.0,
             nominal_maximum_temperature_c=1.0,
-            priority_intervals=(_OperatingPriorityInterval(-1.0, 1.0, 1.0),),
+            priority_intervals=(OperatingPriorityInterval(-1.0, 1.0, 1.0),),
         )
 
 
 def test_moment_matrix_resource_limit_fails_instead_of_relaxing_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import rtd_sensor._experiment_design as experiment_design
+    import rtd_sensor._experiment_design as _numerics
 
-    monkeypatch.setattr(experiment_design, "_MAX_MOMENT_INTERVAL_EVALUATIONS", 1)
+    monkeypatch.setattr(_numerics, "_MAX_MOMENT_INTERVAL_EVALUATIONS", 1)
     with pytest.raises(
         RTDExperimentDesignError,
         match="resource limit",
     ):
-        experiment_design._sensitivity_weighted_moment_matrix(
+        _numerics._sensitivity_weighted_moment_matrix(
             _OscillatorySensitivityModel(1.0),
             degree=2,
             planning_reference_temperature_c=0.0,
@@ -908,7 +911,7 @@ def test_moment_matrix_resource_limit_fails_instead_of_relaxing_target(
             nominal_minimum_temperature_c=-1.0,
             nominal_maximum_temperature_c=1.0,
             priority_intervals=(
-                experiment_design._OperatingPriorityInterval(-1.0, 1.0, 1.0),
+                experiment_design.OperatingPriorityInterval(-1.0, 1.0, 1.0),
             ),
         )
 
@@ -930,7 +933,7 @@ def test_moment_matrix_adapts_deterministically_for_smooth_black_box() -> None:
         fitted_maximum_temperature_c=1.0,
         nominal_minimum_temperature_c=-1.0,
         nominal_maximum_temperature_c=1.0,
-        priority_intervals=(_OperatingPriorityInterval(-1.0, 1.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(-1.0, 1.0, 1.0),),
     )
     second = _sensitivity_weighted_moment_matrix(
         SmoothModel(1.0),
@@ -940,7 +943,7 @@ def test_moment_matrix_adapts_deterministically_for_smooth_black_box() -> None:
         fitted_maximum_temperature_c=1.0,
         nominal_minimum_temperature_c=-1.0,
         nominal_maximum_temperature_c=1.0,
-        priority_intervals=(_OperatingPriorityInterval(-1.0, 1.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(-1.0, 1.0, 1.0),),
     )
 
     assert first == second
@@ -965,7 +968,7 @@ def test_trace_objective_matches_direct_piecewise_analytic_integral() -> None:
         fitted_maximum_temperature_c=20.0,
         nominal_minimum_temperature_c=-10.0,
         nominal_maximum_temperature_c=20.0,
-        priority_intervals=(_OperatingPriorityInterval(-10.0, 20.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(-10.0, 20.0, 1.0),),
         sensitivity_breakpoints_c=(0.0,),
     )
     covariance = _prospective_polynomial_covariance(
@@ -1007,13 +1010,13 @@ def test_trace_objective_matches_direct_piecewise_analytic_integral() -> None:
 
 def test_moment_matrix_is_deterministic() -> None:
     from rtd_sensor._experiment_design import (
-        _OperatingPriorityInterval,
+        OperatingPriorityInterval,
         _sensitivity_weighted_moment_matrix,
     )
 
     priority_intervals = (
-        _OperatingPriorityInterval(-200.0, 0.0, 0.5),
-        _OperatingPriorityInterval(0.0, 850.0, 1.0),
+        OperatingPriorityInterval(-200.0, 0.0, 0.5),
+        OperatingPriorityInterval(0.0, 850.0, 1.0),
     )
     first = _sensitivity_weighted_moment_matrix(
         pt100,
@@ -1046,8 +1049,8 @@ def _test_covariance(
     covariance_matrix: tuple[tuple[float, ...], ...],
     *,
     reference_temperature_c: float,
-) -> _ProspectivePolynomialCovariance:
-    return _ProspectivePolynomialCovariance(
+) -> ProspectivePolynomialCovariance:
+    return ProspectivePolynomialCovariance(
         covariance_matrix=covariance_matrix,
         parameter_names=tuple(f"a{power}" for power in range(len(covariance_matrix))),
         reference_temperature_c=reference_temperature_c,
@@ -1154,8 +1157,8 @@ def test_full_range_maximum_retains_exact_tied_endpoint_locations() -> None:
     assert result.maximum_variance_c2 == 2.0
     assert result.maximum_standard_uncertainty_c == math.sqrt(2.0)
     assert result.locations == (
-        experiment_design._MaximumUncertaintyLocation(-1.0, "point"),
-        experiment_design._MaximumUncertaintyLocation(1.0, "point"),
+        experiment_design.MaximumUncertaintyLocation(-1.0, "point"),
+        experiment_design.MaximumUncertaintyLocation(1.0, "point"),
     )
     assert result.analytical_piece_count == 1
     assert result.stationary_root_count == 1
@@ -1188,7 +1191,7 @@ def test_full_range_maximum_checks_both_one_sided_tabulated_limits() -> None:
     assert result.status == "established"
     assert result.maximum_variance_c2 == pytest.approx(10000.0)
     assert result.locations == (
-        experiment_design._MaximumUncertaintyLocation(0.0, "left_limit"),
+        experiment_design.MaximumUncertaintyLocation(0.0, "left_limit"),
     )
     assert result.analytical_piece_count == 2
 
@@ -1244,7 +1247,7 @@ def test_full_range_maximum_uses_piecewise_polynomial_sides() -> None:
 
     assert result.status == "established"
     assert result.locations == (
-        experiment_design._MaximumUncertaintyLocation(0.0, "left_limit"),
+        experiment_design.MaximumUncertaintyLocation(0.0, "left_limit"),
     )
     assert result.analytical_piece_count == 2
 
@@ -1417,7 +1420,7 @@ def test_trace_score_matches_canonical_manual_trace() -> None:
         fitted_maximum_temperature_c=20.0,
         nominal_minimum_temperature_c=-10.0,
         nominal_maximum_temperature_c=20.0,
-        priority_intervals=(_OperatingPriorityInterval(-10.0, 20.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(-10.0, 20.0, 1.0),),
         sensitivity_breakpoints_c=(0.0,),
     )
     covariance = _prospective_polynomial_covariance(
@@ -1443,7 +1446,7 @@ def test_trace_score_matches_canonical_manual_trace() -> None:
 
 
 def test_trace_score_rejects_nonfinite_products() -> None:
-    covariance = experiment_design._ProspectivePolynomialCovariance(
+    covariance = experiment_design.ProspectivePolynomialCovariance(
         covariance_matrix=((1.0e308, -1.0e308), (-1.0e308, 1.0e308)),
         parameter_names=("a0", "a1"),
         reference_temperature_c=0.0,
@@ -1454,12 +1457,12 @@ def test_trace_score_rejects_nonfinite_products() -> None:
         conditioning_method="infinity_norm_of_householder_r",
         solver="householder_qr",
     )
-    moment = experiment_design._SensitivityWeightedMomentMatrix(
+    moment = experiment_design.SensitivityWeightedMomentMatrix(
         moment_matrix=((2.0, 2.0), (2.0, 2.0)),
         normalized_estimated_error_matrix=((0.0, 0.0), (0.0, 0.0)),
         parameter_names=("a0", "a1"),
         reference_temperature_c=0.0,
-        priority_intervals=(_OperatingPriorityInterval(-1.0, 1.0, 0.5),),
+        priority_intervals=(OperatingPriorityInterval(-1.0, 1.0, 0.5),),
         sensitivity_breakpoints_c=(),
         analytical_pieces=None,
         priority_normalization_c=1.0,
@@ -1498,7 +1501,7 @@ def test_trace_score_rejects_mismatched_fixed_basis() -> None:
         fitted_maximum_temperature_c=20.0,
         nominal_minimum_temperature_c=-10.0,
         nominal_maximum_temperature_c=20.0,
-        priority_intervals=(_OperatingPriorityInterval(-10.0, 20.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(-10.0, 20.0, 1.0),),
     )
 
     with pytest.raises(
@@ -1517,7 +1520,7 @@ def test_polynomial_design_score_canonicalizes_runs_and_reports_span() -> None:
         fitted_maximum_temperature_c=100.0,
         nominal_minimum_temperature_c=-200.0,
         nominal_maximum_temperature_c=850.0,
-        priority_intervals=(_OperatingPriorityInterval(0.0, 100.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(0.0, 100.0, 1.0),),
         sensitivity_breakpoints_c=(0.0,),
     )
 
@@ -1560,7 +1563,7 @@ def test_polynomial_design_score_requires_request_wide_midpoint_basis() -> None:
         fitted_maximum_temperature_c=100.0,
         nominal_minimum_temperature_c=-200.0,
         nominal_maximum_temperature_c=850.0,
-        priority_intervals=(_OperatingPriorityInterval(0.0, 100.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(0.0, 100.0, 1.0),),
         sensitivity_breakpoints_c=(0.0,),
     )
 
@@ -1589,7 +1592,7 @@ def test_polynomial_design_score_defers_nonranking_maximum_diagnostic(
         fitted_maximum_temperature_c=100.0,
         nominal_minimum_temperature_c=-200.0,
         nominal_maximum_temperature_c=850.0,
-        priority_intervals=(_OperatingPriorityInterval(0.0, 100.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(0.0, 100.0, 1.0),),
         sensitivity_breakpoints_c=(0.0,),
     )
 
@@ -1597,7 +1600,7 @@ def test_polynomial_design_score_defers_nonranking_maximum_diagnostic(
         raise AssertionError("full-range maximum must not participate in ranking")
 
     monkeypatch.setattr(
-        experiment_design,
+        _numerics,
         "_full_range_maximum_predicted_temperature_uncertainty",
         fail_if_called,
     )
@@ -1623,7 +1626,7 @@ def test_selected_design_diagnostics_adds_full_range_maximum() -> None:
         fitted_maximum_temperature_c=100.0,
         nominal_minimum_temperature_c=-200.0,
         nominal_maximum_temperature_c=850.0,
-        priority_intervals=(_OperatingPriorityInterval(0.0, 100.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(0.0, 100.0, 1.0),),
         sensitivity_breakpoints_c=(0.0,),
     )
     score = _score_polynomial_design(
@@ -1659,7 +1662,7 @@ def test_trace_audit_differs_but_stays_bounded_near_guardrail() -> None:
         fitted_maximum_temperature_c=1.0,
         nominal_minimum_temperature_c=-1.0,
         nominal_maximum_temperature_c=1.0,
-        priority_intervals=(_OperatingPriorityInterval(-1.0, 1.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(-1.0, 1.0, 1.0),),
     )
 
     score = _score_polynomial_design(
@@ -1682,7 +1685,7 @@ def test_trace_audit_differs_but_stays_bounded_near_guardrail() -> None:
 
 def _unit_interval_moment(
     sensitivity_celsius_per_ohm: float,
-) -> experiment_design._SensitivityWeightedMomentMatrix:
+) -> experiment_design.SensitivityWeightedMomentMatrix:
     return _sensitivity_weighted_moment_matrix(
         _ConstantSensitivityModel(sensitivity_celsius_per_ohm),
         degree=1,
@@ -1691,7 +1694,7 @@ def _unit_interval_moment(
         fitted_maximum_temperature_c=1.0,
         nominal_minimum_temperature_c=-1.0,
         nominal_maximum_temperature_c=1.0,
-        priority_intervals=(_OperatingPriorityInterval(-1.0, 1.0, 1.0),),
+        priority_intervals=(OperatingPriorityInterval(-1.0, 1.0, 1.0),),
     )
 
 
@@ -1742,33 +1745,35 @@ def test_trace_objective_for_small_but_representable_scale_is_positive() -> None
 
 
 def _unit_range_plan(
-    existing: Sequence[_PlanningRun],
-    candidates: Sequence[_PlanningRun],
+    existing: Sequence[CalibrationRun],
+    candidates: Sequence[CalibrationRun],
     *,
     degree: int = 1,
-    repeat_policy: experiment_design._RepeatPolicy = "repeats_allowed",
+    repeat_policy: experiment_design.RepeatPolicy = "repeats_allowed",
     model: RTDUncertaintyModel | None = None,
-    priorities: tuple[_OperatingPriorityInterval, ...] = (
-        _OperatingPriorityInterval(-1, 1, 1),
+    priorities: tuple[OperatingPriorityInterval, ...] = (
+        OperatingPriorityInterval(-1, 1, 1),
     ),
     breakpoints: tuple[float, ...] = (),
-) -> experiment_design._NextObservationPlan:
-    return _plan_next_observation(
+) -> experiment_design.NextObservationPlan:
+    return plan_next_observation(
         model if model is not None else _ConstantSensitivityModel(1.0),
+        PolynomialDesignRequest(
+            candidates=candidates,
+            degree=degree,
+            repeat_policy=repeat_policy,
+            fitted_minimum_temperature_c=-1,
+            fitted_maximum_temperature_c=1,
+            nominal_minimum_temperature_c=-2,
+            nominal_maximum_temperature_c=2,
+            priority_intervals=priorities,
+            sensitivity_breakpoints_c=breakpoints,
+        ),
         existing_runs=existing,
-        candidates=candidates,
-        degree=degree,
-        repeat_policy=repeat_policy,
-        fitted_minimum_temperature_c=-1,
-        fitted_maximum_temperature_c=1,
-        nominal_minimum_temperature_c=-2,
-        nominal_maximum_temperature_c=2,
-        priority_intervals=priorities,
-        sensitivity_breakpoints_c=breakpoints,
     )
 
 
-def _exact_linear_objective(runs: Sequence[_PlanningRun]) -> float:
+def _exact_linear_objective(runs: Sequence[CalibrationRun]) -> float:
     # For unit sensitivity and uniform priority on [-1,1], integrate the
     # weighted straight-line prediction variance (D - 2BT + AT²)/(AD - B²)
     # directly. A, B, D are the three independent information entries.
@@ -1784,16 +1789,16 @@ def _exact_linear_objective(runs: Sequence[_PlanningRun]) -> float:
 
 @pytest.mark.parametrize("policy", ["repeats_allowed", "distinct_only"])
 def test_next_observation_exhaustive_against_exact_linear_reference(
-    policy: experiment_design._RepeatPolicy,
+    policy: experiment_design.RepeatPolicy,
 ) -> None:
     # Replicates have different uncertainties. A third run at 1 competes
     # using its own prospective u(R), independent of both historical values.
-    existing = [_PlanningRun(1, 3), _PlanningRun(-1, 1), _PlanningRun(1, 2)]
+    existing = [CalibrationRun(1, 3), CalibrationRun(-1, 1), CalibrationRun(1, 2)]
     candidates = [
-        _PlanningRun(1, 0.5),
-        _PlanningRun(2, 2),
-        _PlanningRun(0, 1),
-        _PlanningRun(-2, 1),
+        CalibrationRun(1, 0.5),
+        CalibrationRun(2, 2),
+        CalibrationRun(0, 1),
+        CalibrationRun(-2, 1),
     ]
     plan = _unit_range_plan(existing, candidates, repeat_policy=policy)
     assert plan == _unit_range_plan(
@@ -1801,8 +1806,8 @@ def test_next_observation_exhaustive_against_exact_linear_reference(
     )
     evidence = plan.evidence
     assert evidence.existing_runs == tuple(sorted(existing))
-    assert evidence.repeat_policy == policy
-    assert evidence.degree == 1
+    assert evidence.request.repeat_policy == policy
+    assert evidence.request.degree == 1
     assert evidence.fitted_model_family == "polynomial"
     assert evidence.baseline.trace is not None
     baseline = _exact_linear_objective(existing)
@@ -1838,10 +1843,10 @@ def test_next_observation_exhaustive_against_exact_linear_reference(
     assert plan.best_candidates == (min(expected, key=expected.__getitem__),)
     selected = evidence.selected.score
     if policy == "repeats_allowed":
-        assert plan.best_candidates == (_PlanningRun(1, 0.5),)
+        assert plan.best_candidates == (CalibrationRun(1, 0.5),)
         assert selected.standard_uncertainties_ohms == (1, 0.5, 2, 3)
     else:
-        assert plan.best_candidates == (_PlanningRun(0, 1),)
+        assert plan.best_candidates == (CalibrationRun(0, 1),)
     assert selected.trace.objective_variance_c2 == pytest.approx(min(expected.values()))
 
 
@@ -1849,9 +1854,9 @@ def test_next_observation_exact_ties_and_one_ulp_differences() -> None:
     # In exact arithmetic J=1/2 throughout [-1,1] for this augmentation.
     # In binary64 the center and right endpoint tie, despite different
     # conditioning and repeat status. An interior point scores one ULP lower.
-    existing = (_PlanningRun(-1, 1), _PlanningRun(1, 1))
-    center = _PlanningRun(0, 1)
-    right = _PlanningRun(1, 1)
+    existing = (CalibrationRun(-1, 1), CalibrationRun(1, 1))
+    center = CalibrationRun(0, 1)
+    right = CalibrationRun(1, 1)
     tied = _unit_range_plan(existing, [right, center])
     assert tied.best_candidates == (center, right)
     assert tied == _unit_range_plan(existing[::-1], [center, right])
@@ -1861,7 +1866,7 @@ def test_next_observation_exact_ties_and_one_ulp_differences() -> None:
         second.augmented.scaled_system_condition_number
     )
     # A higher-temperature candidate can win by a single ULP as well.
-    interior = _PlanningRun(0.1, 1)
+    interior = CalibrationRun(0.1, 1)
     close = _unit_range_plan(existing, [center, interior, right])
     assert close.best_candidates == (interior,)
     assert close.evidence.selected.score.trace.objective_variance_c2 == math.nextafter(
@@ -1871,8 +1876,8 @@ def test_next_observation_exact_ties_and_one_ulp_differences() -> None:
 
 def test_next_observation_identifiability_and_incomplete_span() -> None:
     plan = _unit_range_plan(
-        [_PlanningRun(0, 1), _PlanningRun(0, 2), _PlanningRun(-1, 1)],
-        [_PlanningRun(0, 0.001), _PlanningRun(0.5, 1), _PlanningRun(2, 10)],
+        [CalibrationRun(0, 1), CalibrationRun(0, 2), CalibrationRun(-1, 1)],
+        [CalibrationRun(0, 0.001), CalibrationRun(0.5, 1), CalibrationRun(2, 10)],
         degree=2,
     )
     evidence = plan.evidence
@@ -1897,8 +1902,8 @@ def test_next_observation_identifiability_and_incomplete_span() -> None:
 
 def test_next_observation_can_repair_ill_conditioned_baseline() -> None:
     plan = _unit_range_plan(
-        [_PlanningRun(t, 1) for t in (0, 1e-12, 1)],
-        [_PlanningRun(1e-15, 1), _PlanningRun(0.5, 1)],
+        [CalibrationRun(t, 1) for t in (0, 1e-12, 1)],
+        [CalibrationRun(1e-15, 1), CalibrationRun(0.5, 1)],
         degree=2,
     )
     rejected, repaired = plan.evidence.comparisons
@@ -1912,10 +1917,10 @@ def test_next_observation_can_repair_ill_conditioned_baseline() -> None:
 
 
 def test_next_observation_rejects_numerical_rank_loss_and_all_invalid() -> None:
-    existing = [_PlanningRun(-1, 1), _PlanningRun(0, 1)]
+    existing = [CalibrationRun(-1, 1), CalibrationRun(0, 1)]
     # The two distinct near-zero temperatures coincide after scaling.
-    collapsed = _PlanningRun(-1e-24, 1)
-    good = _PlanningRun(1, 1)
+    collapsed = CalibrationRun(-1e-24, 1)
+    good = CalibrationRun(1, 1)
     plan = _unit_range_plan(existing, [collapsed, good], degree=2)
     assert plan.best_candidates == (good,)
     bad = plan.evidence.comparisons[0].augmented
@@ -1923,28 +1928,28 @@ def test_next_observation_rejects_numerical_rank_loss_and_all_invalid() -> None:
     assert bad.rejection_reason == "rank_deficient"
     assert bad.scaled_system_condition_number is None
     with pytest.raises(RTDExperimentDesignError, match="No candidate"):
-        _unit_range_plan(existing, [collapsed, _PlanningRun(-1e-12, 1)], degree=2)
+        _unit_range_plan(existing, [collapsed, CalibrationRun(-1e-12, 1)], degree=2)
 
 
 def test_next_observation_unscorable_candidate_fails_whole_search() -> None:
     # An arithmetic failure is not evidence that an earlier candidate won.
     with pytest.raises(RTDExperimentDesignError, match="weighting range"):
         _unit_range_plan(
-            [_PlanningRun(-1, 1), _PlanningRun(1, 1)],
-            [_PlanningRun(0, 1), _PlanningRun(1, 1e-200)],
+            [CalibrationRun(-1, 1), CalibrationRun(1, 1)],
+            [CalibrationRun(0, 1), CalibrationRun(1, 1e-200)],
         )
 
 
 def test_next_observation_retains_external_history_and_freezes_evidence() -> None:
     model = _ConstantSensitivityModel(1)
-    existing = [_PlanningRun(3, 1), _PlanningRun(-3, 2), _PlanningRun(0, 1)]
-    candidates = [_PlanningRun(t, 1) for t in (-2, -1, 0, 1, 2)]
+    existing = [CalibrationRun(3, 1), CalibrationRun(-3, 2), CalibrationRun(0, 1)]
+    candidates = [CalibrationRun(t, 1) for t in (-2, -1, 0, 1, 2)]
     expected = _exact_linear_objective(existing)
     plan = _unit_range_plan(existing, candidates, model=model, breakpoints=(-1.5, 0.25))
     evidence = plan.evidence
     assert evidence.existing_runs_outside_nominal_domain == (
-        _PlanningRun(-3, 2),
-        _PlanningRun(3, 1),
+        CalibrationRun(-3, 2),
+        CalibrationRun(3, 1),
     )
     assert evidence.baseline.trace is not None
     assert evidence.baseline.trace.objective_variance_c2 == pytest.approx(expected)
@@ -1968,7 +1973,7 @@ def test_next_observation_retains_external_history_and_freezes_evidence() -> Non
     assert len(evidence.comparisons) == 5
     assert evidence.moment.moment_matrix[0][0] == pytest.approx(1)
     with pytest.raises(FrozenInstanceError):
-        evidence.degree = 2  # type: ignore[misc]
+        evidence.request.degree = 2  # type: ignore[misc]
 
 
 def test_next_observation_honors_priorities_and_known_knots() -> None:
@@ -1982,10 +1987,10 @@ def test_next_observation_honors_priorities_and_known_knots() -> None:
             TabulatedRTDPoint(temperature_c=2, resistance_ohms=101),
         )
     )
-    existing = [_PlanningRun(-1, 1), _PlanningRun(1, 1)]
-    candidates = [*existing, _PlanningRun(0, 1)]
+    existing = [CalibrationRun(-1, 1), CalibrationRun(1, 1)]
+    candidates = [*existing, CalibrationRun(0, 1)]
     plan = _unit_range_plan(existing, candidates, model=model)
-    assert plan.best_candidates == (_PlanningRun(1, 1),)
+    assert plan.best_candidates == (CalibrationRun(1, 1),)
     evidence = plan.evidence
     assert evidence.moment.structural_partition_c == (-1, 0, 1)
     assert evidence.moment.sensitivity_breakpoints_c == ()
@@ -1997,11 +2002,11 @@ def test_next_observation_honors_priorities_and_known_knots() -> None:
         (5 / 8 + 4 * 3 / 8) / 2
     )
     priorities = (
-        _OperatingPriorityInterval(-1, 0, 3),
-        _OperatingPriorityInterval(0, 1, 0),
+        OperatingPriorityInterval(-1, 0, 3),
+        OperatingPriorityInterval(0, 1, 0),
     )
     left = _unit_range_plan(existing, candidates, model=model, priorities=priorities)
-    assert left.best_candidates == (_PlanningRun(-1, 1),)
+    assert left.best_candidates == (CalibrationRun(-1, 1),)
     assert left.evidence.moment.priority_intervals == priorities
     assert left.evidence.moment.sensitivity_evaluation_count == 31
     assert left.evidence.selected.score.trace.objective_variance_c2 == pytest.approx(
@@ -2016,9 +2021,9 @@ def test_next_observation_honors_priorities_and_known_knots() -> None:
 
 def test_next_observation_high_degree_against_decimal_enumeration() -> None:
     existing = [
-        _PlanningRun(t, 0.01) for t in sorted(set(_near_guardrail_temperatures(0.0)))
+        CalibrationRun(t, 0.01) for t in sorted(set(_near_guardrail_temperatures(0.0)))
     ]
-    candidates = [_PlanningRun(t, 0.01) for t in (1e-8, 2.5e-6, 0.05, -0.1, 0.15)]
+    candidates = [CalibrationRun(t, 0.01) for t in (1e-8, 2.5e-6, 0.05, -0.1, 0.15)]
     plan = _unit_range_plan(existing, candidates, degree=12)
     objectives = {}
     for row in plan.evidence.comparisons:
@@ -2065,7 +2070,7 @@ def test_planning_run_requires_finite_temperature_and_positive_uncertainty(
     error: type[Exception],
 ) -> None:
     with pytest.raises(error):
-        _PlanningRun(temperature, uncertainty)
+        CalibrationRun(temperature, uncertainty)
 
 
 @pytest.mark.parametrize(
@@ -2085,14 +2090,14 @@ def test_next_observation_preflight_precedes_integration(
     existing: list[float],
     candidates: list[float],
     degree: int,
-    policy: experiment_design._RepeatPolicy,
+    policy: experiment_design.RepeatPolicy,
     message: str,
 ) -> None:
     model = _ConstantSensitivityModel(1)
     with pytest.raises(RTDExperimentDesignError, match=message):
         _unit_range_plan(
-            [_PlanningRun(t, 1) for t in existing],
-            [_PlanningRun(t, u) for u, t in enumerate(candidates, start=1)],
+            [CalibrationRun(t, 1) for t in existing],
+            [CalibrationRun(t, u) for u, t in enumerate(candidates, start=1)],
             degree=degree,
             repeat_policy=policy,
             model=model,
@@ -2103,13 +2108,13 @@ def test_next_observation_preflight_precedes_integration(
 def test_next_observation_rejects_invalid_policy_and_run_types() -> None:
     with pytest.raises(ValueError, match="repeat_policy"):
         _unit_range_plan([], [], repeat_policy="auto")  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="_PlanningRun"):
+    with pytest.raises(TypeError, match="CalibrationRun"):
         _unit_range_plan([], [(0, 1)])  # type: ignore[list-item]
 
 
 def test_next_observation_respects_package_domain_and_third_party_errors() -> None:
-    existing = [_PlanningRun(0, 1)]
-    candidates = [_PlanningRun(1, 1)]
+    existing = [CalibrationRun(0, 1)]
+    candidates = [CalibrationRun(1, 1)]
     narrowed = IEC60751RTDModel(
         r0_ohms=100, minimum_temperature_c=-1, maximum_temperature_c=1
     )
@@ -2134,7 +2139,7 @@ def test_next_observation_cannot_win_with_underflowed_covariance() -> None:
     # parameter variances u²/2, which must never be scored as zero.
     tiny = 2.3e-162
     with pytest.raises(RTDExperimentDesignError, match="covariance is not finitely"):
-        _unit_range_plan([_PlanningRun(-1, tiny)], [_PlanningRun(1, tiny)])
+        _unit_range_plan([CalibrationRun(-1, tiny)], [CalibrationRun(1, tiny)])
 
 
 def test_design_score_rejects_different_range_with_same_midpoint() -> None:
@@ -2154,13 +2159,13 @@ def test_design_score_rejects_different_range_with_same_midpoint() -> None:
 def test_next_observation_freezes_branches_and_computes_maximum_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    branches = Mock(wraps=experiment_design._package_sensitivity_pieces)
-    maximum = Mock(wraps=experiment_design._maximum_from_pieces)
-    monkeypatch.setattr(experiment_design, "_package_sensitivity_pieces", branches)
-    monkeypatch.setattr(experiment_design, "_maximum_from_pieces", maximum)
+    branches = Mock(wraps=_numerics._package_sensitivity_pieces)
+    maximum = Mock(wraps=_numerics._maximum_from_pieces)
+    monkeypatch.setattr(_numerics, "_package_sensitivity_pieces", branches)
+    monkeypatch.setattr(_numerics, "_maximum_from_pieces", maximum)
     plan = _unit_range_plan(
-        [_PlanningRun(-1, 1), _PlanningRun(1, 1)],
-        [_PlanningRun(i / 10, 1) for i in range(-20, 21)],
+        [CalibrationRun(-1, 1), CalibrationRun(1, 1)],
+        [CalibrationRun(i / 10, 1) for i in range(-20, 21)],
         model=pt100,
     )
     evidence = plan.evidence
@@ -2173,43 +2178,45 @@ def test_next_observation_freezes_branches_and_computes_maximum_once(
 
 
 def _complete_unit_plan(
-    candidates: Sequence[_PlanningRun],
+    candidates: Sequence[CalibrationRun],
     run_count: int,
     *,
     degree: int = 1,
-    policy: experiment_design._RepeatPolicy = "repeats_allowed",
+    policy: experiment_design.RepeatPolicy = "repeats_allowed",
     model: RTDUncertaintyModel | None = None,
-    priorities: tuple[_OperatingPriorityInterval, ...] = (
-        _OperatingPriorityInterval(-1, 1, 1),
+    priorities: tuple[OperatingPriorityInterval, ...] = (
+        OperatingPriorityInterval(-1, 1, 1),
     ),
     breakpoints: tuple[float, ...] = (),
-) -> experiment_design._CompleteDesignPlan:
-    return _plan_complete_design(
+) -> experiment_design.CompleteDesignPlan:
+    return plan_complete_design(
         model if model is not None else _ConstantSensitivityModel(1),
-        candidates=candidates,
+        PolynomialDesignRequest(
+            candidates=candidates,
+            degree=degree,
+            repeat_policy=policy,
+            fitted_minimum_temperature_c=-1,
+            fitted_maximum_temperature_c=1,
+            nominal_minimum_temperature_c=-2,
+            nominal_maximum_temperature_c=2,
+            priority_intervals=priorities,
+            sensitivity_breakpoints_c=breakpoints,
+        ),
         run_count=run_count,
-        degree=degree,
-        repeat_policy=policy,
-        fitted_minimum_temperature_c=-1,
-        fitted_maximum_temperature_c=1,
-        nominal_minimum_temperature_c=-2,
-        nominal_maximum_temperature_c=2,
-        priority_intervals=priorities,
-        sensitivity_breakpoints_c=breakpoints,
     )
 
 
 @pytest.mark.parametrize("policy", ["distinct_only", "repeats_allowed"])
 def test_complete_design_matches_independent_weighted_linear_optimum(
-    policy: experiment_design._RepeatPolicy,
+    policy: experiment_design.RepeatPolicy,
 ) -> None:
     candidates = [
-        _PlanningRun(-2, 0.5),
-        _PlanningRun(-1, 0.25),
-        _PlanningRun(-0.25, 1),
-        _PlanningRun(0.5, 1.5),
-        _PlanningRun(1, 2),
-        _PlanningRun(2, 2),
+        CalibrationRun(-2, 0.5),
+        CalibrationRun(-1, 0.25),
+        CalibrationRun(-0.25, 1),
+        CalibrationRun(0.5, 1.5),
+        CalibrationRun(1, 2),
+        CalibrationRun(2, 2),
     ]
     # Independently enumerate the raw space and integrate each variance
     # using exact rational arithmetic. These two optima are well separated.
@@ -2227,12 +2234,12 @@ def test_complete_design_matches_independent_weighted_linear_optimum(
     assert plan == _complete_unit_plan(candidates[::-1], 4, policy=policy)
     assert plan.runs == expected[0][1]
     if policy == "repeats_allowed":
-        assert plan.runs == (_PlanningRun(-1, 0.25),) + (_PlanningRun(2, 2),) * 3
+        assert plan.runs == (CalibrationRun(-1, 0.25),) + (CalibrationRun(2, 2),) * 3
     evidence = plan.evidence
-    assert evidence.candidates == tuple(candidates)
-    assert evidence.repeat_policy == policy
+    assert evidence.request.candidates == tuple(candidates)
+    assert evidence.request.repeat_policy == policy
     assert evidence.fitted_model_family == "polynomial"
-    assert evidence.degree == 1
+    assert evidence.request.degree == 1
     assert evidence.space.run_count == 4
     assert evidence.space.raw_count == len(raw)
     assert evidence.space.eligible_count == evidence.admissible_count == len(expected)
@@ -2269,17 +2276,19 @@ def test_complete_design_quadratic_replication_matches_lagrange_optimum() -> Non
     # With unit noise and sensitivity, J is the sum of these weights divided
     # by their run counts. Counts proportional to the square roots minimize J
     # (Cauchy-Schwarz), and for eight runs the optimum is already integral.
-    plan = _plan_complete_design(
+    plan = plan_complete_design(
         _ConstantSensitivityModel(1),
-        candidates=tuple(_PlanningRun(t, 1) for t in (20, 50, 80)),
+        PolynomialDesignRequest(
+            candidates=tuple(CalibrationRun(t, 1) for t in (20, 50, 80)),
+            degree=2,
+            repeat_policy="repeats_allowed",
+            fitted_minimum_temperature_c=20,
+            fitted_maximum_temperature_c=80,
+            nominal_minimum_temperature_c=0,
+            nominal_maximum_temperature_c=100,
+            priority_intervals=(OperatingPriorityInterval(20, 80, 1),),
+        ),
         run_count=8,
-        degree=2,
-        repeat_policy="repeats_allowed",
-        fitted_minimum_temperature_c=20,
-        fitted_maximum_temperature_c=80,
-        nominal_minimum_temperature_c=0,
-        nominal_maximum_temperature_c=100,
-        priority_intervals=(_OperatingPriorityInterval(20, 80, 1),),
     )
     assert plan.evidence.admissible_count == math.comb(7, 2)
     assert plan.evidence.exact_tie_count == 1
@@ -2292,7 +2301,7 @@ def test_complete_design_quadratic_replication_matches_lagrange_optimum() -> Non
 def test_complete_design_joint_optimum_can_replace_a_smaller_optimum() -> None:
     # For N=3 the center is useful. At N=4 the best allocation drops it
     # entirely. A greedy continuation of the N=3 plan cannot do that.
-    candidates = [_PlanningRun(t, 1) for t in (-2, -1, 0, 1, 2)]
+    candidates = [CalibrationRun(t, 1) for t in (-2, -1, 0, 1, 2)]
     small = _complete_unit_plan(candidates, 3)
     large = _complete_unit_plan(candidates, 4)
     assert small.evidence.selected.score.run_temperatures_c == (-2, 0, 2)
@@ -2303,9 +2312,9 @@ def test_complete_design_joint_optimum_can_replace_a_smaller_optimum() -> None:
 
 @pytest.mark.parametrize("policy", ["distinct_only", "repeats_allowed"])
 def test_complete_design_preserves_exact_ties_and_canonical_first(
-    policy: experiment_design._RepeatPolicy,
+    policy: experiment_design.RepeatPolicy,
 ) -> None:
-    candidates = [_PlanningRun(t, 1) for t in (2, -1, -2, 1)]
+    candidates = [CalibrationRun(t, 1) for t in (2, -1, -2, 1)]
     plan = _complete_unit_plan(candidates, 3, policy=policy)
     assert plan == _complete_unit_plan(candidates[::-1], 3, policy=policy)
     # (-2, -1, 2) and (-2, 1, 2) both give the same computed minimum.
@@ -2317,7 +2326,7 @@ def test_complete_design_preserves_exact_ties_and_canonical_first(
 
 
 def test_complete_design_one_ulp_is_not_an_optimization_tie() -> None:
-    plan = _complete_unit_plan([_PlanningRun(-1, 1), _PlanningRun(1, 1)], 5)
+    plan = _complete_unit_plan([CalibrationRun(-1, 1), CalibrationRun(1, 1)], 5)
     # The mathematically symmetric 2+3 and 3+2 allocations differ by one
     # binary64 step after the canonical QR and trace evaluation.
     assert plan.evidence.exact_tie_count == 1
@@ -2331,11 +2340,11 @@ def test_complete_design_degree_12_skips_millions_of_unidentifiable_multisets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     temperatures = _near_guardrail_temperatures(2.5e-6)
-    candidates = tuple(_PlanningRun(t, 0.01) for t in temperatures)
+    candidates = tuple(CalibrationRun(t, 0.01) for t in temperatures)
     # At the exact ceiling the single identifiable support must still run.
     monkeypatch.setattr(experiment_design, "_MAX_COMPLETE_DESIGNS", 1)
-    score = Mock(wraps=experiment_design._score_canonical_runs)
-    monkeypatch.setattr(experiment_design, "_score_canonical_runs", score)
+    score = Mock(wraps=_numerics._score_canonical_runs)
+    monkeypatch.setattr(_numerics, "_score_canonical_runs", score)
     plan = _complete_unit_plan(candidates, 13, degree=12)
     score.assert_called_once()
     assert plan.runs == candidates
@@ -2362,10 +2371,10 @@ def test_complete_design_degree_12_skips_millions_of_unidentifiable_multisets(
 def test_complete_design_zero_priority_still_requires_full_span_and_maximum(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    candidates = [_PlanningRun(t, 1) for t in (-1, -0.5, 0, 0.5, 1)]
+    candidates = [CalibrationRun(t, 1) for t in (-1, -0.5, 0, 0.5, 1)]
     priorities = (
-        _OperatingPriorityInterval(-1, 0, 0),
-        _OperatingPriorityInterval(0, 1, 3),
+        OperatingPriorityInterval(-1, 0, 0),
+        OperatingPriorityInterval(0, 1, 3),
     )
     model = TabulatedRTDModel(
         points=(
@@ -2373,12 +2382,10 @@ def test_complete_design_zero_priority_still_requires_full_span_and_maximum(
             TabulatedRTDPoint(temperature_c=2, resistance_ohms=102),
         )
     )
-    moment = Mock(wraps=experiment_design._sensitivity_weighted_moment_matrix)
-    maximum = Mock(wraps=experiment_design._maximum_from_pieces)
-    monkeypatch.setattr(
-        experiment_design, "_sensitivity_weighted_moment_matrix", moment
-    )
-    monkeypatch.setattr(experiment_design, "_maximum_from_pieces", maximum)
+    moment = Mock(wraps=_numerics._integrate_moment)
+    maximum = Mock(wraps=_numerics._maximum_from_pieces)
+    monkeypatch.setattr(_numerics, "_integrate_moment", moment)
+    monkeypatch.setattr(_numerics, "_maximum_from_pieces", maximum)
     plan = _complete_unit_plan(candidates, 4, model=model, priorities=priorities)
     moment.assert_called_once()
     maximum.assert_called_once()
@@ -2395,14 +2402,14 @@ def test_complete_design_zero_priority_still_requires_full_span_and_maximum(
 
 
 def test_complete_design_freezes_inputs_and_black_box_evidence() -> None:
-    candidates = [_PlanningRun(t, 1) for t in (1, 0, -1)]
+    candidates = [CalibrationRun(t, 1) for t in (1, 0, -1)]
     model = _ConstantSensitivityModel(2)
     plan = _complete_unit_plan(candidates, 5, model=model, breakpoints=(-1.5, 0.25))
     original = hash(plan)
     candidates.clear()
     model.sensitivity_celsius_per_ohm = -1
     assert hash(plan) == original
-    assert len(plan.evidence.candidates) == 3
+    assert len(plan.evidence.request.candidates) == 3
     assert plan.evidence.moment.sensitivity_breakpoints_c == (-1.5, 0.25)
     assert plan.evidence.moment.structural_partition_c == (-1, 0.25, 1)
     assert plan.evidence.moment.moment_matrix[0][0] == pytest.approx(4)
@@ -2431,13 +2438,13 @@ def test_complete_design_infeasible_before_integration(
     temperatures: tuple[float, ...],
     count: int,
     degree: int,
-    policy: experiment_design._RepeatPolicy,
+    policy: experiment_design.RepeatPolicy,
     reason: str,
 ) -> None:
     model = _ConstantSensitivityModel(1)
     with pytest.raises(RTDExperimentDesignError, match=reason):
         _complete_unit_plan(
-            [_PlanningRun(t, u) for u, t in enumerate(temperatures, start=1)],
+            [CalibrationRun(t, u) for u, t in enumerate(temperatures, start=1)],
             count,
             degree=degree,
             policy=policy,
@@ -2447,7 +2454,7 @@ def test_complete_design_infeasible_before_integration(
 
 
 def test_complete_design_rejects_invalid_request_types() -> None:
-    candidates = [_PlanningRun(-1, 1), _PlanningRun(1, 1)]
+    candidates = [CalibrationRun(-1, 1), CalibrationRun(1, 1)]
     with pytest.raises(TypeError, match="Run count"):
         _complete_unit_plan(candidates, True)
     with pytest.raises(TypeError, match="Run count"):
@@ -2463,10 +2470,10 @@ def test_complete_design_limit_precedes_integration_and_enumeration(
 ) -> None:
     model = _ConstantSensitivityModel(1)
     generate = Mock(side_effect=AssertionError("unexpected search"))
-    monkeypatch.setattr(_CompleteDesignSpace, "designs", generate)
+    monkeypatch.setattr(CompleteDesignSpace, "_designs", generate)
     # With mandatory endpoints, allocate the other 11 runs freely.
-    candidates = [_PlanningRun(i / 10, 1) for i in range(-10, 11)]
-    with pytest.raises(experiment_design._CompleteDesignSearchLimitExceeded) as caught:
+    candidates = [CalibrationRun(i / 10, 1) for i in range(-10, 11)]
+    with pytest.raises(exceptions.RTDExperimentDesignLimitError) as caught:
         _complete_unit_plan(candidates, 13, model=model)
     error = caught.value
     assert error.limit == experiment_design._MAX_COMPLETE_DESIGNS
@@ -2483,11 +2490,9 @@ def test_complete_design_only_rejects_rank_and_conditioning_failures(
 ) -> None:
     # Every combination contains -1 and 1. Of the six pairs of interiors,
     # one loses rank, three are severely ill-conditioned, and two are usable.
-    candidates = [_PlanningRun(t, 1) for t in (-1, -1 + 1e-12, 0, 1e-24, 0.5, 1)]
-    trace = Mock(wraps=experiment_design._sensitivity_weighted_trace_objective)
-    monkeypatch.setattr(
-        experiment_design, "_sensitivity_weighted_trace_objective", trace
-    )
+    candidates = [CalibrationRun(t, 1) for t in (-1, -1 + 1e-12, 0, 1e-24, 0.5, 1)]
+    trace = Mock(wraps=_numerics._sensitivity_weighted_trace_objective)
+    monkeypatch.setattr(_numerics, "_sensitivity_weighted_trace_objective", trace)
     evidence = _complete_unit_plan(candidates, 4, degree=3).evidence
     assert evidence.space.eligible_count == 6
     assert evidence.rank_deficient_count == 1
@@ -2498,9 +2503,9 @@ def test_complete_design_only_rejects_rank_and_conditioning_failures(
 
 
 def test_complete_design_no_numerical_solution_is_distinct_from_search_limit() -> None:
-    candidates = [_PlanningRun(t, 1) for t in (-1, -1 + 1e-12, -1 + 2e-12, 1)]
+    candidates = [CalibrationRun(t, 1) for t in (-1, -1 + 1e-12, -1 + 2e-12, 1)]
     with pytest.raises(
-        experiment_design._NoAdmissibleCompleteDesign,
+        exceptions.RTDNoAdmissibleDesignError,
         match="2 eligible designs .*2 ill-conditioned",
     ):
         _complete_unit_plan(candidates, 3, degree=2)
@@ -2509,7 +2514,11 @@ def test_complete_design_no_numerical_solution_is_distinct_from_search_limit() -
 def test_complete_design_cannot_silently_skip_arithmetic_failures() -> None:
     # (-1, 1) scores successfully before (-1, 2) fails. A partial winner
     # would falsely claim a global minimum over the entire finite set.
-    candidates = [_PlanningRun(-1, 1), _PlanningRun(1, 1), _PlanningRun(2, 1e-200)]
+    candidates = [
+        CalibrationRun(-1, 1),
+        CalibrationRun(1, 1),
+        CalibrationRun(2, 1e-200),
+    ]
     with pytest.raises(RTDExperimentDesignError, match="weighting range"):
         _complete_unit_plan(candidates, 2)
 
@@ -2518,14 +2527,14 @@ def test_complete_design_refuses_partial_enumeration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        _CompleteDesignSpace,
-        "designs",
+        CompleteDesignSpace,
+        "_designs",
         Mock(return_value=iter([((0, 0, 1), 2)])),
     )
     with pytest.raises(
         RTDExperimentDesignError, match="disagrees with structural preflight"
     ):
-        _complete_unit_plan([_PlanningRun(-1, 1), _PlanningRun(1, 1)], 3)
+        _complete_unit_plan([CalibrationRun(-1, 1), CalibrationRun(1, 1)], 3)
 
 
 @pytest.mark.parametrize(
@@ -2537,12 +2546,12 @@ def test_complete_design_refuses_partial_enumeration(
 )
 def test_complete_design_independent_budgets_and_search_limit_gaps(
     monkeypatch: pytest.MonkeyPatch,
-    policy: experiment_design._RepeatPolicy,
+    policy: experiment_design.RepeatPolicy,
     eligible: tuple[int, ...],
 ) -> None:
     # Exhaustively solve each budget independently. With distinct_only
     # a smaller search space becomes feasible again after the middle gap.
-    candidates = [_PlanningRun(t, 1) for t in (-1, -0.8, -0.5, 0.5, 0.75, 1)]
+    candidates = [CalibrationRun(t, 1) for t in (-1, -0.8, -0.5, 0.5, 0.75, 1)]
     objective = math.inf
     for n, count in enumerate(eligible, start=2):
         evidence = _complete_unit_plan(candidates, n, policy=policy).evidence
@@ -2553,7 +2562,7 @@ def test_complete_design_independent_budgets_and_search_limit_gaps(
     monkeypatch.setattr(experiment_design, "_MAX_COMPLETE_DESIGNS", 4)
     for n, count in enumerate(eligible, start=2):
         if count > 4:
-            with pytest.raises(experiment_design._CompleteDesignSearchLimitExceeded):
+            with pytest.raises(exceptions.RTDExperimentDesignLimitError):
                 _complete_unit_plan(candidates, n, policy=policy)
         else:
             assert (
@@ -2565,59 +2574,61 @@ def test_complete_design_independent_budgets_and_search_limit_gaps(
 def test_complete_design_extreme_counts_retain_typed_limit_error() -> None:
     # Exceeds the default integer-to-decimal digit limit on CPython.
     n = 10**4500
-    with pytest.raises(experiment_design._CompleteDesignSearchLimitExceeded) as caught:
-        _complete_unit_plan([_PlanningRun(-1, 1), _PlanningRun(1, 1)], n)
+    with pytest.raises(exceptions.RTDExperimentDesignLimitError) as caught:
+        _complete_unit_plan([CalibrationRun(-1, 1), CalibrationRun(1, 1)], n)
     assert caught.value.space.raw_count == n + 1
     assert caught.value.space.eligible_count == n - 1
 
 
 def _unit_budget_profile(
-    candidates: Sequence[_PlanningRun],
+    candidates: Sequence[CalibrationRun],
     minimum: int,
     maximum: int,
     *,
     degree: int = 1,
-    policy: experiment_design._RepeatPolicy = "repeats_allowed",
+    policy: experiment_design.RepeatPolicy = "repeats_allowed",
     model: RTDUncertaintyModel | None = None,
-    priorities: tuple[_OperatingPriorityInterval, ...] = (
-        _OperatingPriorityInterval(-1, 1, 1),
+    priorities: tuple[OperatingPriorityInterval, ...] = (
+        OperatingPriorityInterval(-1, 1, 1),
     ),
     breakpoints: tuple[float, ...] = (),
-) -> experiment_design._RunBudgetProfile:
-    return _plan_run_budget_profile(
+) -> experiment_design.RunBudgetProfile:
+    return plan_run_budget_profile(
         model if model is not None else _ConstantSensitivityModel(1),
-        candidates=candidates,
+        PolynomialDesignRequest(
+            candidates=candidates,
+            degree=degree,
+            repeat_policy=policy,
+            fitted_minimum_temperature_c=-1,
+            fitted_maximum_temperature_c=1,
+            nominal_minimum_temperature_c=-2,
+            nominal_maximum_temperature_c=2,
+            priority_intervals=priorities,
+            sensitivity_breakpoints_c=breakpoints,
+        ),
         minimum_run_count=minimum,
         maximum_run_count=maximum,
-        degree=degree,
-        repeat_policy=policy,
-        fitted_minimum_temperature_c=-1,
-        fitted_maximum_temperature_c=1,
-        nominal_minimum_temperature_c=-2,
-        nominal_maximum_temperature_c=2,
-        priority_intervals=priorities,
-        sensitivity_breakpoints_c=breakpoints,
     )
 
 
 @pytest.mark.parametrize("policy", ["distinct_only", "repeats_allowed"])
 def test_budget_profile_matches_independent_exact_enumeration(
-    policy: experiment_design._RepeatPolicy,
+    policy: experiment_design.RepeatPolicy,
 ) -> None:
     candidates = [
-        _PlanningRun(-2, 0.5),
-        _PlanningRun(-1, 0.25),
-        _PlanningRun(-0.25, 1),
-        _PlanningRun(0.5, 1.5),
-        _PlanningRun(1, 2),
-        _PlanningRun(2, 2),
+        CalibrationRun(-2, 0.5),
+        CalibrationRun(-1, 0.25),
+        CalibrationRun(-0.25, 1),
+        CalibrationRun(0.5, 1.5),
+        CalibrationRun(1, 2),
+        CalibrationRun(2, 2),
     ]
     profile = _unit_budget_profile(candidates, 2, 6, policy=policy)
     assert profile == _unit_budget_profile(candidates[::-1], 2, 6, policy=policy)
     assert profile.minimum_run_count == 2
     assert profile.maximum_run_count == 6
-    assert profile.repeat_policy == policy
-    assert profile.candidates == tuple(candidates)
+    assert profile.request.repeat_policy == policy
+    assert profile.request.candidates == tuple(candidates)
     assert profile.search_limit == experiment_design._MAX_COMPLETE_DESIGNS
     assert profile.relative_monotonicity_allowance == 1e-6
     assert len(profile.rows) == 5
@@ -2662,7 +2673,7 @@ def test_budget_profile_matches_independent_exact_enumeration(
 
 
 def test_budget_profile_reoptimizes_and_retains_exact_tie_evidence() -> None:
-    candidates = [_PlanningRun(t, 1) for t in (-2, -1, 0, 1, 2)]
+    candidates = [CalibrationRun(t, 1) for t in (-2, -1, 0, 1, 2)]
     small, large = _unit_budget_profile(candidates, 3, 4).rows
     assert small.plan is not None and large.plan is not None
     assert small.plan.evidence.selected.score.run_temperatures_c == (-2, 0, 2)
@@ -2679,17 +2690,15 @@ def test_budget_profile_reoptimizes_and_retains_exact_tie_evidence() -> None:
 def test_budget_profile_freezes_criterion_once_and_keeps_each_maximum(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    candidates = [_PlanningRun(t, 1) for t in (-1, 0, 1)]
+    candidates = [CalibrationRun(t, 1) for t in (-1, 0, 1)]
     priorities = (
-        _OperatingPriorityInterval(-1, 0, 0),
-        _OperatingPriorityInterval(0, 1, 3),
+        OperatingPriorityInterval(-1, 0, 0),
+        OperatingPriorityInterval(0, 1, 3),
     )
-    moment = Mock(wraps=experiment_design._sensitivity_weighted_moment_matrix)
-    maximum = Mock(wraps=experiment_design._maximum_from_pieces)
-    monkeypatch.setattr(
-        experiment_design, "_sensitivity_weighted_moment_matrix", moment
-    )
-    monkeypatch.setattr(experiment_design, "_maximum_from_pieces", maximum)
+    moment = Mock(wraps=_numerics._integrate_moment)
+    maximum = Mock(wraps=_numerics._maximum_from_pieces)
+    monkeypatch.setattr(_numerics, "_integrate_moment", moment)
+    monkeypatch.setattr(_numerics, "_maximum_from_pieces", maximum)
     profile = _unit_budget_profile(
         candidates, 2, 5, model=pt100, priorities=priorities, breakpoints=(0.5,)
     )
@@ -2697,8 +2706,8 @@ def test_budget_profile_freezes_criterion_once_and_keeps_each_maximum(
     assert maximum.call_count == 4
     assert profile.moment is not None
     assert profile.moment.structural_partition_c == (-1, 0, 0.5, 1)
-    assert profile.priority_intervals == priorities
-    assert profile.sensitivity_breakpoints_c == (0.5,)
+    assert profile.request.priority_intervals == priorities
+    assert profile.request.sensitivity_breakpoints_c == (0.5,)
     for row in profile.rows:
         assert row.plan is not None
         assert row.plan.evidence.moment is profile.moment
@@ -2720,10 +2729,10 @@ def test_budget_profile_freezes_criterion_once_and_keeps_each_maximum(
 def test_budget_profile_resumes_after_distinct_search_limit_gap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    candidates = [_PlanningRun(t, 1) for t in (-1, -0.8, -0.5, 0.5, 0.75, 1)]
+    candidates = [CalibrationRun(t, 1) for t in (-1, -0.8, -0.5, 0.5, 0.75, 1)]
     monkeypatch.setattr(experiment_design, "_MAX_COMPLETE_DESIGNS", 4)
-    score = Mock(wraps=experiment_design._score_canonical_runs)
-    monkeypatch.setattr(experiment_design, "_score_canonical_runs", score)
+    score = Mock(wraps=_numerics._score_canonical_runs)
+    monkeypatch.setattr(_numerics, "_score_canonical_runs", score)
     rows = _unit_budget_profile(candidates, 2, 6, policy="distinct_only").rows
     assert [row.space.eligible_count for row in rows] == [1, 4, 6, 4, 1]
     assert score.call_count == 10
@@ -2750,7 +2759,7 @@ def test_budget_profile_resumes_after_distinct_search_limit_gap(
 def test_budget_profile_proves_entire_repeated_tail_without_iterating_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    candidates = [_PlanningRun(t, 1) for t in (-1, 0, 1)]
+    candidates = [CalibrationRun(t, 1) for t in (-1, 0, 1)]
     monkeypatch.setattr(experiment_design, "_MAX_COMPLETE_DESIGNS", 3)
     count = Mock(wraps=_complete_design_space)
     monkeypatch.setattr(experiment_design, "_complete_design_space", count)
@@ -2768,7 +2777,7 @@ def test_budget_profile_proves_entire_repeated_tail_without_iterating_it(
     skipped = _unit_budget_profile(candidates, 4, 10**30, model=model)
     assert skipped.rows == (last,)
     assert skipped.moment is None
-    assert skipped.candidates == tuple(candidates)
+    assert skipped.request.candidates == tuple(candidates)
     assert skipped.assumptions == profile.assumptions
     assert skipped.criterion == "sensitivity_weighted_i_optimal"
     assert skipped.fitted_model_family == "polynomial"
@@ -2776,7 +2785,7 @@ def test_budget_profile_proves_entire_repeated_tail_without_iterating_it(
 
 
 def test_budget_profile_numeric_unavailability_can_recover() -> None:
-    candidates = [_PlanningRun(-1, 1), _PlanningRun(1, 1.1e10)]
+    candidates = [CalibrationRun(-1, 1), CalibrationRun(1, 1.1e10)]
     two, three, four = _unit_budget_profile(candidates, 2, 4).rows
     assert two.status == "no_admissible_design"
     assert two.ill_conditioned_count == two.space.eligible_count == 1
@@ -2789,12 +2798,12 @@ def test_budget_profile_numeric_unavailability_can_recover() -> None:
     for row in (two, three):
         assert row.objective_reduction_c2 is row.rms_reduction_c is None
     assert four.objective_reduction_c2 is not None and four.objective_reduction_c2 > 0
-    unusable = _unit_budget_profile([candidates[0], _PlanningRun(1, 1e12)], 2, 4)
+    unusable = _unit_budget_profile([candidates[0], CalibrationRun(1, 1e12)], 2, 4)
     assert all(r.status == "no_admissible_design" for r in unusable.rows)
 
 
 def test_budget_profile_permits_genuine_binary64_plateau() -> None:
-    candidates = [_PlanningRun(-1, 1), _PlanningRun(0, 1e10), _PlanningRun(1, 1)]
+    candidates = [CalibrationRun(-1, 1), CalibrationRun(0, 1e10), CalibrationRun(1, 1)]
     last = _unit_budget_profile(candidates, 2, 3, policy="distinct_only").rows[-1]
     assert last.objective_reduction_c2 == last.rms_reduction_c == 0
     assert last.blocked_extension_run_counts == ()
@@ -2807,23 +2816,25 @@ def test_budget_profile_detects_loss_of_every_admissible_extension() -> None:
     # design passes the conditioning check again.
     h = 1e-10
     candidates = [
-        _PlanningRun(-2, 1.1e10),
-        _PlanningRun(-h, 1),
-        _PlanningRun(h, 1),
-        _PlanningRun(2, 1.1e10),
+        CalibrationRun(-2, 1.1e10),
+        CalibrationRun(-h, 1),
+        CalibrationRun(h, 1),
+        CalibrationRun(2, 1.1e10),
     ]
-    profile = _plan_run_budget_profile(
+    profile = plan_run_budget_profile(
         _ConstantSensitivityModel(1),
-        candidates=candidates,
-        degree=1,
-        repeat_policy="distinct_only",
+        PolynomialDesignRequest(
+            candidates=candidates,
+            degree=1,
+            repeat_policy="distinct_only",
+            fitted_minimum_temperature_c=-h,
+            fitted_maximum_temperature_c=h,
+            nominal_minimum_temperature_c=-2,
+            nominal_maximum_temperature_c=2,
+            priority_intervals=(OperatingPriorityInterval(-h, h, 1),),
+        ),
         minimum_run_count=2,
         maximum_run_count=4,
-        fitted_minimum_temperature_c=-h,
-        fitted_maximum_temperature_c=h,
-        nominal_minimum_temperature_c=-2,
-        nominal_maximum_temperature_c=2,
-        priority_intervals=(_OperatingPriorityInterval(-h, h, 1),),
     )
     two, three, four = profile.rows
     assert two.plan is not None and three.plan is not None and four.plan is not None
@@ -2835,7 +2846,11 @@ def test_budget_profile_detects_loss_of_every_admissible_extension() -> None:
     # Integrate analytically in x=T/h, with observations at +/-1 and +/-2e10.
     # The triple has one precise point, and two weak symmetric exterior points.
     triple = _exact_linear_objective(
-        [_PlanningRun(-2e10, 1.1e10), _PlanningRun(1, 1), _PlanningRun(2e10, 1.1e10)]
+        [
+            CalibrationRun(-2e10, 1.1e10),
+            CalibrationRun(1, 1),
+            CalibrationRun(2e10, 1.1e10),
+        ]
     )
     assert three.objective_reduction_c2 == pytest.approx(2 / 3 - triple)
     assert three.rms_reduction_c == pytest.approx(math.sqrt(2 / 3) - math.sqrt(triple))
@@ -2845,28 +2860,28 @@ def test_budget_profile_detects_loss_of_every_admissible_extension() -> None:
 @pytest.mark.parametrize("policy", ["distinct_only", "repeats_allowed"])
 def test_budget_invariant_requires_every_exact_minimizer_to_be_blocked(
     monkeypatch: pytest.MonkeyPatch,
-    policy: experiment_design._RepeatPolicy,
+    policy: experiment_design.RepeatPolicy,
 ) -> None:
     # Two tied minima at N=3. Simulate a larger objective at N=4, with a QR
     # rejection for every extension of the canonical winner only. The other
     # minimizer still has an admissible extension, so the increase must fail.
-    candidates = [_PlanningRun(t, 1 if t else 1e8) for t in (-2, -1, 0, 1, 2)]
+    candidates = [CalibrationRun(t, 1 if t else 1e8) for t in (-2, -1, 0, 1, 2)]
     _force_budget_objectives(monkeypatch, {4: 1.0})
-    original = experiment_design._score_canonical_runs
+    original = _numerics._score_canonical_runs
     blocked = [{-2, -1, 2}]
 
     def score(
-        runs: tuple[_PlanningRun, ...],
+        runs: tuple[CalibrationRun, ...],
         distinct: int,
-        moment: experiment_design._SensitivityWeightedMomentMatrix,
-    ) -> experiment_design._PolynomialDesignScore:
+        moment: experiment_design.SensitivityWeightedMomentMatrix,
+    ) -> experiment_design.PolynomialDesignScore:
         if len(runs) == 4:
             support = {r.temperature_c for r in runs}
             if any(winner <= support for winner in blocked):
-                raise experiment_design._InadmissibleDesign(RTDFitError("rank loss"))
+                raise _numerics._InadmissibleDesign(RTDFitError("rank loss"))
         return original(runs, distinct, moment)
 
-    monkeypatch.setattr(experiment_design, "_score_canonical_runs", score)
+    monkeypatch.setattr(_numerics, "_score_canonical_runs", score)
     with pytest.raises(RTDExperimentDesignError, match="monotonicity invariant"):
         _unit_budget_profile(candidates, 3, 4, policy=policy)
     blocked.append({-2, 1, 2})
@@ -2879,13 +2894,13 @@ def test_budget_invariant_requires_every_exact_minimizer_to_be_blocked(
 def _force_budget_objectives(
     monkeypatch: pytest.MonkeyPatch, objectives: dict[int, float]
 ) -> None:
-    original = experiment_design._score_canonical_runs
+    original = _numerics._score_canonical_runs
 
     def score(
-        runs: tuple[_PlanningRun, ...],
+        runs: tuple[CalibrationRun, ...],
         distinct: int,
-        moment: experiment_design._SensitivityWeightedMomentMatrix,
-    ) -> experiment_design._PolynomialDesignScore:
+        moment: experiment_design.SensitivityWeightedMomentMatrix,
+    ) -> experiment_design.PolynomialDesignScore:
         result = original(runs, distinct, moment)
         if len(runs) not in objectives:
             return result
@@ -2899,14 +2914,14 @@ def _force_budget_objectives(
             ),
         )
 
-    monkeypatch.setattr(experiment_design, "_score_canonical_runs", score)
+    monkeypatch.setattr(_numerics, "_score_canonical_runs", score)
 
 
 @pytest.mark.parametrize("scale", [1e-250, 1.0, 1e250])
 def test_budget_invariant_fixed_relative_margin_never_clamps_scores(
     monkeypatch: pytest.MonkeyPatch, scale: float
 ) -> None:
-    candidates = [_PlanningRun(-1, 1), _PlanningRun(1, 1)]
+    candidates = [CalibrationRun(-1, 1), CalibrationRun(1, 1)]
     boundary = scale - 1e-6 * scale
     objectives = {2: math.nextafter(boundary, math.inf), 3: scale}
     _force_budget_objectives(monkeypatch, objectives)
@@ -2927,7 +2942,7 @@ def test_budget_invariant_fixed_relative_margin_never_clamps_scores(
 def test_budget_invariant_checks_across_gaps_and_accumulated_drift(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    candidates = [_PlanningRun(t, 1) for t in (-1, -0.5, 0, 0.5, 1)]
+    candidates = [CalibrationRun(t, 1) for t in (-1, -0.5, 0, 0.5, 1)]
     objectives = {2: 1.0, 3: 1.0000006, 4: 1.0000012, 5: 2.0}
     _force_budget_objectives(monkeypatch, objectives)
     with pytest.raises(RTDExperimentDesignError, match="between 2 and 4 runs"):
@@ -2944,15 +2959,15 @@ def test_budget_degree_12_end_to_end_allowance_against_decimal(
     # Compare every QR-admissible computed score to an independent 160-digit
     # information inverse and closed-form integral. These nearly coincident
     # candidate pairs exercise the 1e10 guard and close-score regime.
-    candidates = [_PlanningRun(t, 0.01) for t in _near_guardrail_temperatures(delta)]
-    original = experiment_design._score_canonical_runs
+    candidates = [CalibrationRun(t, 0.01) for t in _near_guardrail_temperatures(delta)]
+    original = _numerics._score_canonical_runs
     references: dict[int, list[Decimal]] = {13: [], 14: [], 15: []}
 
     def checked_score(
-        runs: tuple[_PlanningRun, ...],
+        runs: tuple[CalibrationRun, ...],
         distinct: int,
-        moment: experiment_design._SensitivityWeightedMomentMatrix,
-    ) -> experiment_design._PolynomialDesignScore:
+        moment: experiment_design.SensitivityWeightedMomentMatrix,
+    ) -> experiment_design.PolynomialDesignScore:
         score = original(runs, distinct, moment)
         with localcontext() as context:
             context.prec = 160
@@ -2969,7 +2984,7 @@ def test_budget_degree_12_end_to_end_allowance_against_decimal(
             )
         return score
 
-    monkeypatch.setattr(experiment_design, "_score_canonical_runs", checked_score)
+    monkeypatch.setattr(_numerics, "_score_canonical_runs", checked_score)
     profile = _unit_budget_profile(candidates, 13, 15, degree=12)
     assert [r.space.eligible_count for r in profile.rows] == [1, 13, 91]
     assert [len(values) for values in references.values()] == [1, 9, 50]
@@ -2999,7 +3014,7 @@ def test_budget_degree_12_end_to_end_allowance_against_decimal(
 def test_budget_profile_rejects_invalid_bounds_before_search(
     minimum: int, maximum: int, error: type[Exception], reason: str
 ) -> None:
-    candidates = [_PlanningRun(t, 1) for t in (-1, 0, 1)]
+    candidates = [CalibrationRun(t, 1) for t in (-1, 0, 1)]
     model = _ConstantSensitivityModel(1)
     with pytest.raises(error, match=reason):
         _unit_budget_profile(
@@ -3011,7 +3026,11 @@ def test_budget_profile_rejects_invalid_bounds_before_search(
 def test_budget_profile_propagates_later_arithmetic_and_model_failures() -> None:
     # The first budget succeeds. The only triple includes an unrepresentable
     # weight, so the comparison cannot safely return a partial profile.
-    candidates = [_PlanningRun(-1, 1), _PlanningRun(0, 1e-200), _PlanningRun(1, 1)]
+    candidates = [
+        CalibrationRun(-1, 1),
+        CalibrationRun(0, 1e-200),
+        CalibrationRun(1, 1),
+    ]
     with pytest.raises(RTDExperimentDesignError, match="weighting range"):
         _unit_budget_profile(candidates, 2, 3, policy="distinct_only")
     failure = ValueError("failure in a third-party model")

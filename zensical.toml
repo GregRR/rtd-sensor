@@ -87,6 +87,7 @@ nav = [
     { "batch" = "api/batch.md" },
     { "catalog" = "api/catalog.md" },
     { "exceptions" = "api/exceptions.md" },
+    { "experiment_design" = "api/experiment-design.md" },
     { "fitting" = "api/fitting.md" },
     { "measurement" = "api/measurement.md" },
     { "models" = "api/models.md" },

@@ -297,7 +297,7 @@ Atkinson, A. C. (2015). Optimal design. *Wiley StatsRef: Statistics
 Reference Online*. John Wiley & Sons.
 https://doi.org/10.1002/9781118445112.stat04090.pub2
 
-**Project use:** Direct corroborating reference for several parts of the provisional
+**Project use:** Direct corroborating reference for several parts of the
 0.9.0 calibration experiment-design contract. Sections 8-9 define minimization of
 average prediction variance over a specified region as I-optimality, note that the
 same criterion is also called V-optimality in parts of the literature, and derive the
@@ -388,7 +388,7 @@ Piessens, R., de Doncker-Kapenga, E., Überhuber, C. W., & Kahaner, D. K. (1983)
 *QUADPACK: A subroutine package for automatic integration*. Springer.
 https://doi.org/10.1007/978-3-642-61786-7
 
-**Project use:** Primary numerical-integration reference for the provisional 0.9.0
+**Project use:** Primary numerical-integration reference for the 0.9.0
 sensitivity-weighted moment-matrix construction. The planner adopts a deterministic
 adaptive Gauss-Kronrod finite-interval strategy, explicitly splits known priority and
 nominal-sensitivity boundaries before quadrature, retains an embedded error estimate,

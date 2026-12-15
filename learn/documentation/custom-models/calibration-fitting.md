@@ -18,19 +18,106 @@ The API deliberately returns two things together:
 
 **Available since:** rtd-sensor 0.6.0.
 
-## Planned 0.9 calibration experiment design
+## Plan a calibration
 
-The current fitting API analyzes calibration observations that already exist. The
-0.9 roadmap separately plans a **prospective calibration experiment designer** that
-will help choose calibration temperatures before or during an experiment. That
-planner is still under design review and is **not part of the current public API**.
+**Target release 0.9.0 · Unreleased**
 
-The provisional criterion is prediction-oriented: it minimizes a weighted integral
-of predicted fitted-curve variance over the declared operating range, after
-translating resistance-domain fit uncertainty into first-order
-temperature-equivalent uncertainty through a nominal RTD model. The engineering
-design document records the full equations, assumptions, candidate-set semantics,
-repeat policy, numerical integration, conditioning, and evidence requirements.
+Suppose you have six independent resistance observations available for a
+quadratic calibration over 0 to 100 °C. Your bath can operate at 25 °C
+increments and you expect a resistance standard uncertainty of 0.01 Ω per
+run. Use the Pt100 characteristic for nominal sensitivity and give every
+degree of the operating range equal priority.
+
+```python
+from rtd_sensor import experiment_design as ed, pt100
+
+request = ed.PolynomialDesignRequest(
+    candidates=ed.candidate_grid(0, 100, spacing_c=25, standard_uncertainty_ohms=0.01),
+    degree=2,
+    repeat_policy="repeats_allowed",
+    fitted_minimum_temperature_c=0,
+    fitted_maximum_temperature_c=100,
+    nominal_minimum_temperature_c=0,
+    nominal_maximum_temperature_c=100,
+    priority_intervals=[ed.OperatingPriorityInterval(0, 100, 1)],
+)
+plan = ed.plan_complete_design(pt100, request, run_count=6)
+print([run.temperature_c for run in plan.runs])
+print(plan.weighted_rms_standard_uncertainty_c)
+```
+
+The result assigns one run to 0 °C, three to 50 °C and two to 100 °C. This is
+an allocation. You choose the acquisition order. The predicted RMS standard
+uncertainty of the fitted curve is about 0.01593 °C. The maximum over the full
+range is about 0.02559 °C at 0 °C. This illustrates why checking the maximum
+can matter even when average precision is the objective.
+
+### Reuse the request
+
+If two runs have already been completed, keep their actual temperatures and
+best current absolute resistance standard uncertainties. To choose just one
+more run, use the same frozen request.
+
+```python
+completed = [ed.CalibrationRun(0, 0.01), ed.CalibrationRun(100, 0.01)]
+next_run = ed.plan_next_observation(pt100, request, existing_runs=completed)
+print(next_run.best_candidate.temperature_c)  # 50.0
+print(next_run.evidence.selected.score.covers_complete_fitted_range)
+```
+
+Those two temperatures alone cannot identify a quadratic. The planner can
+recommend the third temperature, but a reduction from the two-run baseline
+is undefined. Inspect `next_run.evidence.comparisons` for the reason each
+candidate qualified or was rejected. Runs outside the nominal domain remain
+in the polynomial calculation and are flagged. Check that one polynomial is
+appropriate for the entire observation span.
+
+To compare how many runs to fund **before starting**, ask for independent
+allocations at several budgets. The following calculation starts from scratch
+at each run count, so a later optimum may drop points from an earlier one.
+
+```python
+profile = ed.plan_run_budget_profile(
+    pt100, request, minimum_run_count=3, maximum_run_count=7
+)
+for row in profile.rows:
+    if row.plan is None:
+        print(row.run_count, row.status, row.search_limit_through_run_count)
+    else:
+        print(
+            row.run_count,
+            row.plan.weighted_rms_standard_uncertainty_c,
+            row.rms_reduction_c,
+        )
+```
+
+Here the sixth run reduces RMS by about 0.00138 °C, and the seventh by about
+0.00145 °C. Marginal gains need not decrease at every step. Compare them with
+your application requirements and cost per observation. Repeatedly choosing
+one next run cannot guarantee the jointly optimal allocation.
+
+### Define the scientific question
+
+The planner minimizes the mean fitted-curve temperature variance across the
+fitted range, weighted by your priority density. At each temperature, it
+multiplies fitted resistance variance by the square of the nominal `dT/dR`.
+The square root of the resulting weighted mean is the reported RMS standard
+uncertainty. It excludes model inadequacy, reference-temperature uncertainty
+and the uncertainty of a future resistance reading. Shared systematic effects
+can reduce the benefit of repeated observations. After acquisition, check the
+fit and its residuals with the observed resistances.
+
+- For different prospective uncertainties, supply a sequence of
+  `CalibrationRun` values directly. The optional `candidate_grid` helper
+  includes both endpoints, shortening the last step when necessary.
+- Use `distinct_only` when a new run must visit a new temperature. Historical
+  repeats still contribute individually.
+- To prioritize 20–40 °C twice as much per degree, use consecutive intervals
+  [0, 20], [20, 40] and [40, 100] with densities 1, 2 and 1. A zero-density
+  region still requires coverage and contributes to the maximum diagnostic.
+- Each operation takes a separate nominal model. A request freezes inputs,
+  and each result freezes the model-derived numerical evidence at call time.
+  Keep the nominal model consistent when comparing separate calls.
 
 ### I-optimal versus V-optimal terminology
 
@@ -42,34 +129,22 @@ Handbook](https://www.itl.nist.gov/div898/handbook/pri/section5/pri52.htm) uses
 **V-optimal** for an average-prediction-variance criterion over a specified set of
 points.
 
-`rtd-sensor` will use **I-optimal** consistently for the planned continuous
-integral over the fitted operating range. This is a documentation choice intended
-to distinguish that continuous region-of-interest formulation from NIST's discrete
-V-optimal wording. It does **not** mean that V-optimal is wrong terminology in the
-broader experimental-design literature.
+`rtd-sensor` uses **I-optimal** for its continuous fitted-range integral.
+The RTD sensitivity and operating-priority weights define the particular
+criterion used by this package.
 
-The planned `rtd-sensor` criterion is more specifically **sensitivity-weighted
-I-optimal** because it adds the local RTD `dT/dR` sensitivity needed to express
-predicted fitted-curve uncertainty in temperature-equivalent units. That
-RTD-specific weighting is a project design decision built on the classical
-I/V-optimal average-prediction-variance framework.
+### Exhaustive search limits
 
-### Initial complete-design search scope
+The complete planner searches up to 20,000 eligible designs per budget.
+It first excludes designs that lack enough distinct temperatures or fail to
+bracket the fitted range. For example, 19 equally spaced candidates including
+both endpoints yield 12,376 eligible designs for a degree-12 fit with 13 runs.
+A twentieth candidate raises the count to 31,824. A budget profile records a
+gap in that case. A single complete search raises a specific error. The
+one-step planner examines each candidate once.
 
-The provisional 0.9 complete-design operation is intentionally an **exact search over
-a small, explicit candidate set**. It is aimed at curated candidate temperatures in
-the low tens with run budgets in the single digits to low teens, not at silently
-searching every 1–5 °C grid point across a very wide range. A range/spacing helper
-may materialize a denser list, but that does not guarantee that the resulting joint
-design problem fits inside the implementation's exhaustive-search limit.
-
-If a complete-design request is too large, the planner will report the calculated
-search size and fail explicitly rather than thinning the candidate set or switching
-to an unannounced heuristic. The one-step/next-observation operation remains a
-different case: it evaluates each supplied candidate once and can therefore remain
-useful with substantially denser candidate lists. Exact tested candidate/run
-envelopes will be published with the implementation after benchmarking rather than
-being guessed before code exists.
+See the [experiment design API](../../api/experiment-design.md) for result
+fields, failure handling and the treatment of gaps and conditioning.
 
 ## Fit a characterized IEC 60751 `R0`
 

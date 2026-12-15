@@ -2,28 +2,22 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Private numerical foundations for calibration experiment design.
+"""Numerical kernels and immutable inputs and diagnostics for experiment design.
 
-The public experiment-planning API is intentionally not introduced in this slice.
-These helpers establish prospective polynomial information/covariance using the
-same scaled weighted Householder system as :mod:`rtd_sensor.fitting`, while
-expressing every covariance in one caller-specified planning reference basis. They
-also construct the deterministic sensitivity-weighted moment matrix, analytical
-full-range uncertainty diagnostic, and I-optimal score used to compare
-complete run multisets or single-run augmentations of an existing experiment.
+All planners use the fitter's scaled weighted Householder system and a common
+planning reference basis. See rtd_sensor.experiment_design for the public API.
 """
 
 from __future__ import annotations
 
 import math
 import sys
-from bisect import bisect_left
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from itertools import combinations, combinations_with_replacement
 from types import ModuleType
 from typing import Literal
 
+from . import catalog as _catalog
 from . import models as _public_models
 from ._curves import (
     CallendarVanDusenCurve as _CallendarVanDusenCurve,
@@ -40,7 +34,6 @@ from ._curves import (
     _polynomial_value,
     _trim_polynomial,
 )
-from ._design_space import _complete_design_space, _CompleteDesignSpace
 from ._models import RTDModel as _InternalRTDModel
 from ._protocols import RTDUncertaintyModel
 from .exceptions import RTDExperimentDesignError, RTDFitError
@@ -61,7 +54,7 @@ from .uncertainty import _covariance_quadratic_form
 
 
 @dataclass(frozen=True, slots=True)
-class _ProspectivePolynomialCovariance:
+class ProspectivePolynomialCovariance:
     """Prospective polynomial covariance in one fixed planning basis."""
 
     covariance_matrix: tuple[tuple[float, ...], ...]
@@ -90,7 +83,7 @@ def _as_planning_float(value: float, *, name: str) -> float:
 
 
 @dataclass(frozen=True, order=True, slots=True)
-class _PlanningRun:
+class CalibrationRun:
     """One completed or prospective run with its own absolute resistance u(R)."""
 
     temperature_c: float
@@ -113,7 +106,7 @@ def _canonical_runs(
     temperatures_c: tuple[float, ...],
     standard_uncertainties_ohms: tuple[float, ...],
     degree: int,
-) -> tuple[tuple[_PlanningRun, ...], int]:
+) -> tuple[tuple[CalibrationRun, ...], int]:
     if len(temperatures_c) != len(standard_uncertainties_ohms):
         raise ValueError(
             "Temperatures and resistance standard uncertainties must have the same "
@@ -121,7 +114,7 @@ def _canonical_runs(
         )
     runs = tuple(
         sorted(
-            _PlanningRun(t, u)
+            CalibrationRun(t, u)
             for t, u in zip(temperatures_c, standard_uncertainties_ohms, strict=True)
         )
     )
@@ -157,7 +150,7 @@ def _prospective_polynomial_covariance(
     *,
     degree: int,
     planning_reference_temperature_c: float,
-) -> _ProspectivePolynomialCovariance:
+) -> ProspectivePolynomialCovariance:
     """Construct prospective fitted-polynomial covariance before responses exist.
 
     The weighted design rows are formed in a candidate-span-scaled coordinate and
@@ -190,8 +183,8 @@ def _prospective_polynomial_covariance(
 
 
 def _covariance_for_runs(
-    runs: tuple[_PlanningRun, ...], degree: int, reference_temperature_c: float
-) -> _ProspectivePolynomialCovariance:
+    runs: tuple[CalibrationRun, ...], degree: int, reference_temperature_c: float
+) -> ProspectivePolynomialCovariance:
     """Use validated, canonically ordered rows, including every replicate."""
 
     observed_minimum_c = runs[0].temperature_c
@@ -270,7 +263,7 @@ def _covariance_for_runs(
             "Prospective polynomial covariance is not finitely representable"
         )
 
-    return _ProspectivePolynomialCovariance(
+    return ProspectivePolynomialCovariance(
         covariance_matrix=covariance_matrix,
         parameter_names=tuple(f"a{power}" for power in range(degree + 1)),
         reference_temperature_c=reference_temperature_c,
@@ -342,25 +335,46 @@ _MAX_MOMENT_INTERVAL_EVALUATIONS = 4096
 
 
 @dataclass(frozen=True, slots=True)
-class _OperatingPriorityInterval:
+class OperatingPriorityInterval:
     """One explicit constant relative-importance density over temperature."""
 
     minimum_temperature_c: float
     maximum_temperature_c: float
     relative_weight_density: float
 
+    def __post_init__(self) -> None:
+        lower = _as_planning_float(
+            self.minimum_temperature_c, name="Operating-priority minimum temperature"
+        )
+        upper = _as_planning_float(
+            self.maximum_temperature_c, name="Operating-priority maximum temperature"
+        )
+        density = _as_planning_float(
+            self.relative_weight_density,
+            name="Operating-priority relative weight density",
+        )
+        if upper <= lower:
+            raise ValueError("Operating-priority intervals must have positive width")
+        if density < 0.0:
+            raise ValueError(
+                "Operating-priority relative weight density must be nonnegative"
+            )
+        object.__setattr__(self, "minimum_temperature_c", lower)
+        object.__setattr__(self, "maximum_temperature_c", upper)
+        object.__setattr__(self, "relative_weight_density", density)
+
 
 @dataclass(frozen=True, slots=True)
-class _SensitivityWeightedMomentMatrix:
+class SensitivityWeightedMomentMatrix:
     """Frozen numerical evidence for the sensitivity-weighted I-optimal moment."""
 
     moment_matrix: tuple[tuple[float, ...], ...]
     normalized_estimated_error_matrix: tuple[tuple[float, ...], ...]
     parameter_names: tuple[str, ...]
     reference_temperature_c: float
-    priority_intervals: tuple[_OperatingPriorityInterval, ...]
+    priority_intervals: tuple[OperatingPriorityInterval, ...]
     sensitivity_breakpoints_c: tuple[float, ...]
-    analytical_pieces: tuple[_ResistanceSensitivityPiece, ...] | None
+    analytical_pieces: tuple[ResistanceSensitivityPiece, ...] | None
     priority_normalization_c: float
     structural_partition_c: tuple[float, ...]
     accepted_subinterval_count: int
@@ -379,47 +393,19 @@ class _QuadratureEstimate:
 
 
 def _validated_priority_partition(
-    priority_intervals: tuple[_OperatingPriorityInterval, ...],
+    priority_intervals: Sequence[OperatingPriorityInterval],
     *,
     fitted_minimum_temperature_c: float,
     fitted_maximum_temperature_c: float,
-) -> tuple[_OperatingPriorityInterval, ...]:
-    if not priority_intervals:
+) -> tuple[OperatingPriorityInterval, ...]:
+    validated = tuple(priority_intervals)
+    if not validated:
         raise RTDExperimentDesignError(
             "At least one operating-priority interval is required"
         )
 
-    validated: list[_OperatingPriorityInterval] = []
-    for interval in priority_intervals:
-        if not isinstance(interval, _OperatingPriorityInterval):
-            raise TypeError(
-                "Operating priorities must be _OperatingPriorityInterval values"
-            )
-        lower = _as_planning_float(
-            interval.minimum_temperature_c,
-            name="Operating-priority minimum temperature",
-        )
-        upper = _as_planning_float(
-            interval.maximum_temperature_c,
-            name="Operating-priority maximum temperature",
-        )
-        weight = _as_planning_float(
-            interval.relative_weight_density,
-            name="Operating-priority relative weight density",
-        )
-        if upper <= lower:
-            raise ValueError("Operating-priority intervals must have positive width")
-        if weight < 0.0:
-            raise ValueError(
-                "Operating-priority relative weight density must be nonnegative"
-            )
-        validated.append(
-            _OperatingPriorityInterval(
-                minimum_temperature_c=lower,
-                maximum_temperature_c=upper,
-                relative_weight_density=weight,
-            )
-        )
+    if not all(isinstance(item, OperatingPriorityInterval) for item in validated):
+        raise TypeError("Operating priorities must be OperatingPriorityInterval values")
 
     if validated[0].minimum_temperature_c != fitted_minimum_temperature_c:
         raise RTDExperimentDesignError(
@@ -438,7 +424,7 @@ def _validated_priority_partition(
         raise RTDExperimentDesignError(
             "At least one operating-priority interval must have positive weight"
         )
-    return tuple(validated)
+    return validated
 
 
 def _fitted_range(
@@ -479,7 +465,7 @@ def _nominal_domain(
 
 
 def _validated_sensitivity_breakpoints(
-    breakpoints_c: tuple[float, ...],
+    breakpoints_c: Sequence[float],
     *,
     nominal_minimum_temperature_c: float,
     nominal_maximum_temperature_c: float,
@@ -518,7 +504,7 @@ def _moment_integrand_upper_triangle(
         )
     try:
         sensitivity = float(sensitivity)
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, OverflowError) as error:
         raise RTDExperimentDesignError(
             "Nominal temperature sensitivity must be a finite positive real number"
         ) from error
@@ -687,9 +673,9 @@ def _sensitivity_weighted_moment_matrix(
     fitted_maximum_temperature_c: float,
     nominal_minimum_temperature_c: float,
     nominal_maximum_temperature_c: float,
-    priority_intervals: tuple[_OperatingPriorityInterval, ...],
-    sensitivity_breakpoints_c: tuple[float, ...] = (),
-) -> _SensitivityWeightedMomentMatrix:
+    priority_intervals: Sequence[OperatingPriorityInterval],
+    sensitivity_breakpoints_c: Sequence[float] = (),
+) -> SensitivityWeightedMomentMatrix:
     """Construct the frozen sensitivity-weighted I-optimal moment matrix.
 
     For ``phi(T) = (1, x, ..., x**degree)`` with
@@ -737,6 +723,28 @@ def _sensitivity_weighted_moment_matrix(
         nominal_minimum_temperature_c=nominal_minimum,
         nominal_maximum_temperature_c=nominal_maximum,
     )
+    return _integrate_moment(
+        model,
+        degree=degree,
+        fitted_minimum=fitted_minimum,
+        fitted_maximum=fitted_maximum,
+        reference=reference,
+        priorities=priorities,
+        breakpoints=breakpoints,
+    )
+
+
+def _integrate_moment(
+    model: RTDUncertaintyModel,
+    *,
+    degree: int,
+    fitted_minimum: float,
+    fitted_maximum: float,
+    reference: float,
+    priorities: tuple[OperatingPriorityInterval, ...],
+    breakpoints: tuple[float, ...],
+) -> SensitivityWeightedMomentMatrix:
+    """Integrate the validated criterion once (DESIGN.md, deterministic moments)."""
     # Freeze the analytical branches once. Quadrature must respect known knots
     # even if the caller supplies only third-party breakpoints (DESIGN.md).
     pieces = _package_sensitivity_pieces(
@@ -879,7 +887,7 @@ def _sensitivity_weighted_moment_matrix(
             error_rows[column][row] = upper_errors[component]
             component += 1
 
-    return _SensitivityWeightedMomentMatrix(
+    return SensitivityWeightedMomentMatrix(
         moment_matrix=tuple(tuple(row) for row in moment_rows),
         normalized_estimated_error_matrix=tuple(tuple(row) for row in error_rows),
         parameter_names=tuple(f"a{power}" for power in range(dimension)),
@@ -902,7 +910,7 @@ _MAX_STATIONARY_POLYNOMIAL_DEGREE = 34
 
 
 @dataclass(frozen=True, slots=True)
-class _ResistanceSensitivityPiece:
+class ResistanceSensitivityPiece:
     """One package-owned analytical dR/dT polynomial over a closed interval."""
 
     minimum_temperature_c: float
@@ -912,7 +920,7 @@ class _ResistanceSensitivityPiece:
 
 
 @dataclass(frozen=True, slots=True)
-class _MaximumUncertaintyLocation:
+class MaximumUncertaintyLocation:
     """One exact computed maximizer or one-sided limiting location."""
 
     temperature_c: float
@@ -920,13 +928,13 @@ class _MaximumUncertaintyLocation:
 
 
 @dataclass(frozen=True, slots=True)
-class _MaximumPredictedTemperatureUncertainty:
+class MaximumPredictedTemperatureUncertainty:
     """Frozen result of the package-model full-range maximum diagnostic."""
 
     status: Literal["established", "not_established"]
     maximum_standard_uncertainty_c: float | None
     maximum_variance_c2: float | None
-    locations: tuple[_MaximumUncertaintyLocation, ...]
+    locations: tuple[MaximumUncertaintyLocation, ...]
     method: str | None
     reason: str | None
     analytical_piece_count: int
@@ -970,7 +978,7 @@ def _localized_sensitivity_piece(
     maximum_temperature_c: float,
     source_origin_temperature_c: float,
     source_coefficients_ohms_per_celsius: Sequence[float],
-) -> _ResistanceSensitivityPiece:
+) -> ResistanceSensitivityPiece:
     local_origin = minimum_temperature_c + 0.5 * (
         maximum_temperature_c - minimum_temperature_c
     )
@@ -979,7 +987,7 @@ def _localized_sensitivity_piece(
         source_origin_temperature_c=source_origin_temperature_c,
         target_origin_temperature_c=local_origin,
     )
-    return _ResistanceSensitivityPiece(
+    return ResistanceSensitivityPiece(
         minimum_temperature_c=minimum_temperature_c,
         maximum_temperature_c=maximum_temperature_c,
         local_origin_temperature_c=local_origin,
@@ -993,13 +1001,16 @@ def _package_internal_model(model: object) -> _InternalRTDModel | None:
     if isinstance(model, _InternalRTDModel):
         return model
 
-    if isinstance(model, _public_models.IEC60751RTDModel):
-        return model._model
-    if isinstance(model, _public_models.CallendarVanDusenRTDModel):
-        return model._model
-    if isinstance(model, _public_models.PolynomialRTDModel):
-        return model._model
-    if isinstance(model, _public_models.PiecewisePolynomialRTDModel):
+    if isinstance(
+        model,
+        (
+            _catalog._BuiltinRTDModelAdapter,
+            _public_models.IEC60751RTDModel,
+            _public_models.CallendarVanDusenRTDModel,
+            _public_models.PolynomialRTDModel,
+            _public_models.PiecewisePolynomialRTDModel,
+        ),
+    ):
         return model._model
 
     # Built-in convenience modules such as ``rtd_sensor.pt100`` are package-owned
@@ -1043,13 +1054,13 @@ def _package_sensitivity_pieces(
     *,
     fitted_minimum_temperature_c: float,
     fitted_maximum_temperature_c: float,
-) -> tuple[_ResistanceSensitivityPiece, ...] | None:
+) -> tuple[ResistanceSensitivityPiece, ...] | None:
     """Freeze package analytical dR/dT pieces, or return ``None`` for black boxes."""
 
     _check_package_range(
         model, fitted_minimum_temperature_c, fitted_maximum_temperature_c
     )
-    pieces: list[_ResistanceSensitivityPiece] = []
+    pieces: list[ResistanceSensitivityPiece] = []
     if isinstance(model, _public_models.TabulatedRTDModel):
         temperatures = model._temperatures_c
         slopes = model._slopes_ohms_per_celsius
@@ -1286,8 +1297,8 @@ def _stationary_roots_in_interval(
 
 
 def _predicted_temperature_variance_at_piece_temperature(
-    covariance: _ProspectivePolynomialCovariance,
-    piece: _ResistanceSensitivityPiece,
+    covariance: ProspectivePolynomialCovariance,
+    piece: ResistanceSensitivityPiece,
     temperature_c: float,
 ) -> float:
     x = temperature_c - covariance.reference_temperature_c
@@ -1329,11 +1340,11 @@ def _predicted_temperature_variance_at_piece_temperature(
 
 def _full_range_maximum_predicted_temperature_uncertainty(
     model: object,
-    covariance: _ProspectivePolynomialCovariance,
+    covariance: ProspectivePolynomialCovariance,
     *,
     fitted_minimum_temperature_c: float,
     fitted_maximum_temperature_c: float,
-) -> _MaximumPredictedTemperatureUncertainty:
+) -> MaximumPredictedTemperatureUncertainty:
     """Establish the full-range maximum fitted-curve uncertainty when possible.
 
     Package-owned CVD, polynomial, piecewise-polynomial, and tabulated models expose
@@ -1367,13 +1378,13 @@ def _full_range_maximum_predicted_temperature_uncertainty(
 
 
 def _maximum_from_pieces(
-    covariance: _ProspectivePolynomialCovariance,
-    pieces: tuple[_ResistanceSensitivityPiece, ...] | None,
-) -> _MaximumPredictedTemperatureUncertainty:
+    covariance: ProspectivePolynomialCovariance,
+    pieces: tuple[ResistanceSensitivityPiece, ...] | None,
+) -> MaximumPredictedTemperatureUncertainty:
     """Use the frozen branches after ranking, without revisiting the model."""
 
     if pieces is None:
-        return _MaximumPredictedTemperatureUncertainty(
+        return MaximumPredictedTemperatureUncertainty(
             status="not_established",
             maximum_standard_uncertainty_c=None,
             maximum_variance_c2=None,
@@ -1392,7 +1403,7 @@ def _maximum_from_pieces(
             "No analytical nominal-model sensitivity piece covers the fitted range"
         )
 
-    evaluations: list[tuple[float, _MaximumUncertaintyLocation]] = []
+    evaluations: list[tuple[float, MaximumUncertaintyLocation]] = []
     stationary_root_count = 0
     maximum_stationary_degree = 0
 
@@ -1434,7 +1445,7 @@ def _maximum_from_pieces(
                         piece,
                         temperature_c,
                     ),
-                    _MaximumUncertaintyLocation(temperature_c, side),
+                    MaximumUncertaintyLocation(temperature_c, side),
                 )
             )
 
@@ -1447,7 +1458,7 @@ def _maximum_from_pieces(
                         piece,
                         temperature_c,
                     ),
-                    _MaximumUncertaintyLocation(temperature_c, "point"),
+                    MaximumUncertaintyLocation(temperature_c, "point"),
                 )
             )
 
@@ -1455,7 +1466,7 @@ def _maximum_from_pieces(
     locations = tuple(
         location for value, location in evaluations if value == maximum_variance
     )
-    return _MaximumPredictedTemperatureUncertainty(
+    return MaximumPredictedTemperatureUncertainty(
         status="established",
         maximum_standard_uncertainty_c=math.sqrt(maximum_variance),
         maximum_variance_c2=maximum_variance,
@@ -1474,7 +1485,7 @@ _TRACE_AUDIT_METHOD = "row_blocked_fsum"
 
 
 @dataclass(frozen=True, slots=True)
-class _SensitivityWeightedTraceObjective:
+class SensitivityWeightedTraceObjective:
     """Deterministic trace evaluation and numerical-audit evidence."""
 
     objective_variance_c2: float
@@ -1488,7 +1499,7 @@ class _SensitivityWeightedTraceObjective:
     audit_method: str
 
     def reductions_to(
-        self, later: _SensitivityWeightedTraceObjective
+        self, later: SensitivityWeightedTraceObjective
     ) -> tuple[float, float]:
         """Signed Delta J and Delta RMS (DESIGN.md, Diminishing returns)."""
         return (
@@ -1499,13 +1510,13 @@ class _SensitivityWeightedTraceObjective:
 
 
 @dataclass(frozen=True, slots=True)
-class _PolynomialDesignScore:
-    """Private score for one admissible prospective polynomial design."""
+class PolynomialDesignScore:
+    """Score and diagnostics for one admissible prospective polynomial design."""
 
     run_temperatures_c: tuple[float, ...]
     standard_uncertainties_ohms: tuple[float, ...]
-    covariance: _ProspectivePolynomialCovariance
-    trace: _SensitivityWeightedTraceObjective
+    covariance: ProspectivePolynomialCovariance
+    trace: SensitivityWeightedTraceObjective
     criterion: str
     parameter_rank: int
     distinct_temperature_count: int
@@ -1517,16 +1528,16 @@ class _PolynomialDesignScore:
 
 
 @dataclass(frozen=True, slots=True)
-class _SelectedPolynomialDesignDiagnostics:
+class SelectedPolynomialDesignDiagnostics:
     """Diagnostics that are needed only after a design has been selected."""
 
-    score: _PolynomialDesignScore
-    full_range_maximum: _MaximumPredictedTemperatureUncertainty
+    score: PolynomialDesignScore
+    full_range_maximum: MaximumPredictedTemperatureUncertainty
 
 
 def _validated_trace_inputs(
-    covariance: _ProspectivePolynomialCovariance,
-    moment: _SensitivityWeightedMomentMatrix,
+    covariance: ProspectivePolynomialCovariance,
+    moment: SensitivityWeightedMomentMatrix,
 ) -> int:
     """Validate the shared fixed polynomial basis required by ``trace(C M)``."""
 
@@ -1574,9 +1585,9 @@ def _validated_trace_inputs(
 
 
 def _sensitivity_weighted_trace_objective(
-    covariance: _ProspectivePolynomialCovariance,
-    moment: _SensitivityWeightedMomentMatrix,
-) -> _SensitivityWeightedTraceObjective:
+    covariance: ProspectivePolynomialCovariance,
+    moment: SensitivityWeightedMomentMatrix,
+) -> SensitivityWeightedTraceObjective:
     """Evaluate ``J_T = trace(C_theta M_T)`` with deterministic audit evidence.
 
     Ranking uses one canonical row-major ``math.fsum`` over the frozen binary64
@@ -1660,7 +1671,7 @@ def _sensitivity_weighted_trace_objective(
             "Independent trace audit exceeded the deterministic roundoff allowance"
         )
 
-    return _SensitivityWeightedTraceObjective(
+    return SensitivityWeightedTraceObjective(
         objective_variance_c2=objective,
         weighted_rms_standard_uncertainty_c=math.sqrt(objective),
         absolute_product_sum_c2=absolute_sum,
@@ -1680,8 +1691,8 @@ def _score_polynomial_design(
     degree: int,
     fitted_minimum_temperature_c: float,
     fitted_maximum_temperature_c: float,
-    moment: _SensitivityWeightedMomentMatrix,
-) -> _PolynomialDesignScore:
+    moment: SensitivityWeightedMomentMatrix,
+) -> PolynomialDesignScore:
     """Score one admissible design without computing non-ranking diagnostics.
 
     Exhaustive search may call this helper many times, so it computes only the
@@ -1720,10 +1731,10 @@ def _score_polynomial_design(
 
 
 def _score_canonical_runs(
-    runs: tuple[_PlanningRun, ...],
+    runs: tuple[CalibrationRun, ...],
     distinct_temperature_count: int,
-    moment: _SensitivityWeightedMomentMatrix,
-) -> _PolynomialDesignScore:
+    moment: SensitivityWeightedMomentMatrix,
+) -> PolynomialDesignScore:
     """Score in the shared planning basis without re-sorting the experiment."""
 
     degree = len(moment.parameter_names) - 1
@@ -1736,7 +1747,7 @@ def _score_canonical_runs(
     minimum_temperature = run_temperatures[0]
     maximum_temperature = run_temperatures[-1]
 
-    return _PolynomialDesignScore(
+    return PolynomialDesignScore(
         run_temperatures_c=run_temperatures,
         standard_uncertainties_ohms=run_uncertainties,
         covariance=covariance,
@@ -1757,8 +1768,8 @@ def _score_canonical_runs(
 
 def _selected_polynomial_design_diagnostics(
     model: object,
-    score: _PolynomialDesignScore,
-) -> _SelectedPolynomialDesignDiagnostics:
+    score: PolynomialDesignScore,
+) -> SelectedPolynomialDesignDiagnostics:
     """Attach diagnostics that do not participate in design ranking."""
 
     maximum = _full_range_maximum_predicted_temperature_uncertainty(
@@ -1767,705 +1778,7 @@ def _selected_polynomial_design_diagnostics(
         fitted_minimum_temperature_c=score.fitted_minimum_temperature_c,
         fitted_maximum_temperature_c=score.fitted_maximum_temperature_c,
     )
-    return _SelectedPolynomialDesignDiagnostics(
+    return SelectedPolynomialDesignDiagnostics(
         score=score,
         full_range_maximum=maximum,
-    )
-
-
-_RepeatPolicy = Literal["distinct_only", "repeats_allowed"]
-
-
-@dataclass(frozen=True, slots=True)
-class _DesignAssessment:
-    """Compact feasibility and criterion evidence for one run multiset."""
-
-    distinct_temperature_count: int
-    covers_complete_fitted_range: bool
-    scaled_system_condition_number: float | None
-    rejection_reason: str | None
-    trace: _SensitivityWeightedTraceObjective | None
-
-    @property
-    def admissible(self) -> bool:
-        return self.trace is not None
-
-
-@dataclass(frozen=True, slots=True)
-class _CandidateComparison:
-    candidate: _PlanningRun
-    is_repeat: bool
-    augmented: _DesignAssessment
-    objective_reduction_c2: float | None
-    rms_reduction_c: float | None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _PlanningAssumptions:
-    """Retain the scientific assumptions even if no budget can be solved."""
-
-    degree: int
-    repeat_policy: _RepeatPolicy
-    nominal_minimum_temperature_c: float
-    nominal_maximum_temperature_c: float
-    fitted_model_family: Literal["polynomial"] = "polynomial"
-    criterion: str = _I_OPTIMAL_CRITERION
-    assumptions: tuple[str, ...] = (
-        "The objective is first-order mean fitted-curve temperature variance "
-        "weighted by operating priority. Zero-weight regions are not optimized.",
-        "Resistance observations are conditionally independent given absolute "
-        "standard uncertainties. Shared systematic effects can reduce repeat gains.",
-        "Reference-temperature uncertainty and model inadequacy are excluded. "
-        "One polynomial must be appropriate across all included runs.",
-        "For third-party models the caller asserts positive finite sensitivity "
-        "and continuity between declared breakpoints. Only evaluated values "
-        "are checked.",
-    )
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _PlanningEvidence(_PlanningAssumptions):
-    """Frozen moments and diagnostics for the selected design."""
-
-    moment: _SensitivityWeightedMomentMatrix
-    selected: _SelectedPolynomialDesignDiagnostics
-
-
-@dataclass(frozen=True, slots=True)
-class _NextObservationEvidence(_PlanningEvidence):
-    """Frozen request and exhaustive comparison, including inadmissible choices."""
-
-    existing_runs: tuple[_PlanningRun, ...]
-    existing_runs_outside_nominal_domain: tuple[_PlanningRun, ...]
-    baseline: _DesignAssessment
-    comparisons: tuple[_CandidateComparison, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class _NextObservationPlan:
-    """All exact minimizers, with diagnostics for the lowest-temperature one."""
-
-    best_candidates: tuple[_PlanningRun, ...]
-    evidence: _NextObservationEvidence
-
-
-def _ordered_planning_runs(runs: Sequence[_PlanningRun]) -> tuple[_PlanningRun, ...]:
-    materialized = tuple(runs)
-    if not all(isinstance(run, _PlanningRun) for run in materialized):
-        raise TypeError("Existing runs and candidates must be _PlanningRun values")
-    return tuple(sorted(materialized))
-
-
-def _validated_planning_candidates(
-    model: RTDUncertaintyModel,
-    candidates: Sequence[_PlanningRun],
-    repeat_policy: _RepeatPolicy,
-    nominal_minimum_temperature_c: float,
-    nominal_maximum_temperature_c: float,
-) -> tuple[tuple[_PlanningRun, ...], float, float]:
-    if repeat_policy not in ("distinct_only", "repeats_allowed"):
-        raise ValueError("repeat_policy must be 'distinct_only' or 'repeats_allowed'")
-    choices = _ordered_planning_runs(candidates)
-    if not choices:
-        raise RTDExperimentDesignError("At least one candidate is required")
-    if len({run.temperature_c for run in choices}) != len(choices):
-        raise RTDExperimentDesignError("Candidate temperatures must be unique")
-
-    nominal_minimum, nominal_maximum = _nominal_domain(
-        nominal_minimum_temperature_c, nominal_maximum_temperature_c
-    )
-    _check_package_range(model, nominal_minimum, nominal_maximum)
-    if (
-        choices[0].temperature_c < nominal_minimum
-        or choices[-1].temperature_c > nominal_maximum
-    ):
-        raise RTDExperimentDesignError(
-            "Every candidate must lie inside the nominal-sensitivity domain"
-        )
-
-    return choices, nominal_minimum, nominal_maximum
-
-
-def _finalize_design(
-    score: _PolynomialDesignScore, moment: _SensitivityWeightedMomentMatrix
-) -> _SelectedPolynomialDesignDiagnostics:
-    """Compute the non-ranking maximum once from the frozen sensitivity pieces."""
-    return _SelectedPolynomialDesignDiagnostics(
-        score=score,
-        full_range_maximum=_maximum_from_pieces(
-            score.covariance, moment.analytical_pieces
-        ),
-    )
-
-
-def _assess_design(
-    moment: _SensitivityWeightedMomentMatrix,
-    runs: tuple[_PlanningRun, ...],
-    distinct: int,
-    *,
-    forbidden_repeat: bool = False,
-) -> tuple[_DesignAssessment, _PolynomialDesignScore | None]:
-    reason = None
-    condition = None
-    score = None
-    if distinct < len(moment.parameter_names):
-        reason = "insufficient_distinct_temperatures"
-    elif forbidden_repeat:
-        reason = "repeat_disallowed"
-    else:
-        try:
-            score = _score_canonical_runs(runs, distinct, moment)
-            condition = score.covariance.scaled_system_condition_number
-        except _InadmissibleDesign as error:
-            # Only rank/conditioning failures disqualify an otherwise eligible
-            # design. A failed trace or covariance computation must stop the
-            # search rather than silently discard a potential winner.
-            condition = error.condition_number
-            reason = "rank_deficient" if condition is None else "ill_conditioned"
-    return _DesignAssessment(
-        distinct_temperature_count=distinct,
-        covers_complete_fitted_range=(
-            runs[0].temperature_c <= moment.structural_partition_c[0]
-            and runs[-1].temperature_c >= moment.structural_partition_c[-1]
-        ),
-        scaled_system_condition_number=condition,
-        rejection_reason=reason,
-        trace=score.trace if score is not None else None,
-    ), score
-
-
-def _plan_next_observation(
-    model: RTDUncertaintyModel,
-    *,
-    existing_runs: Sequence[_PlanningRun],
-    candidates: Sequence[_PlanningRun],
-    repeat_policy: _RepeatPolicy,
-    degree: int,
-    fitted_minimum_temperature_c: float,
-    fitted_maximum_temperature_c: float,
-    nominal_minimum_temperature_c: float,
-    nominal_maximum_temperature_c: float,
-    priority_intervals: tuple[_OperatingPriorityInterval, ...],
-    sensitivity_breakpoints_c: tuple[float, ...] = (),
-) -> _NextObservationPlan:
-    """Minimize computed J_T over exactly one additional independent run.
-
-    See docs/DESIGN.md (next-observation planning) and docs/REFERENCES.md
-    (Atkinson 2015 and NIST 5.1.4, 5.5.2). The exhaustive comparison and
-    exact binary64 tie rule are project choices. Repeating this operation
-    greedily does not solve the joint multi-run design problem.
-
-    Completed runs contribute only to polynomial information. Retain and flag
-    any outside the nominal domain, where dT/dR is never evaluated. The caller
-    must justify a common polynomial across the full observation span.
-    """
-
-    degree = _validate_degree(degree)
-    choices, nominal_minimum, nominal_maximum = _validated_planning_candidates(
-        model,
-        candidates,
-        repeat_policy,
-        nominal_minimum_temperature_c,
-        nominal_maximum_temperature_c,
-    )
-    existing = _ordered_planning_runs(existing_runs)
-    temperatures = {run.temperature_c for run in existing}
-    count = len(temperatures)
-    if count < degree:
-        raise RTDExperimentDesignError(
-            f"Polynomial degree {degree} requires {degree + 1} distinct temperatures. "
-            f"With {count} existing, one run leaves a shortfall of {degree - count}"
-        )
-    if (count == degree or repeat_policy == "distinct_only") and all(
-        run.temperature_c in temperatures for run in choices
-    ):
-        raise RTDExperimentDesignError(
-            "A new distinct temperature is required but every candidate is a repeat"
-        )
-
-    moment = _sensitivity_weighted_moment_matrix(
-        model,
-        degree=degree,
-        fitted_minimum_temperature_c=fitted_minimum_temperature_c,
-        fitted_maximum_temperature_c=fitted_maximum_temperature_c,
-        nominal_minimum_temperature_c=nominal_minimum,
-        nominal_maximum_temperature_c=nominal_maximum,
-        priority_intervals=priority_intervals,
-        sensitivity_breakpoints_c=sensitivity_breakpoints_c,
-    )
-
-    baseline, _ = _assess_design(moment, existing, count)
-    comparisons: list[_CandidateComparison] = []
-    best: _PolynomialDesignScore | None = None
-    winners: list[_PlanningRun] = []
-    for candidate in choices:
-        repeat = candidate.temperature_c in temperatures
-        index = bisect_left(existing, candidate)
-        augmented, score = _assess_design(
-            moment,
-            existing[:index] + (candidate,) + existing[index:],
-            count if repeat else count + 1,
-            forbidden_repeat=repeat and repeat_policy == "distinct_only",
-        )
-        delta_j = delta_rms = None
-        if score is not None:
-            trace = score.trace
-            if baseline.trace is not None:
-                # DESIGN.md, Diminishing returns (see docs/REFERENCES.md).
-                # An independent row adds positive semidefinite information.
-                # Retain the computed changes in J_T and sqrt(J_T) separately,
-                # without rounding, clamping, or using either to break ties.
-                delta_j, delta_rms = baseline.trace.reductions_to(trace)
-            if (
-                best is None
-                or trace.objective_variance_c2 < best.trace.objective_variance_c2
-            ):
-                best = score
-                winners = [candidate]
-            elif trace.objective_variance_c2 == best.trace.objective_variance_c2:
-                winners.append(candidate)
-        comparisons.append(
-            _CandidateComparison(candidate, repeat, augmented, delta_j, delta_rms)
-        )
-
-    if best is None:
-        raise RTDExperimentDesignError(
-            "No candidate yields an identifiable, numerically admissible augmentation"
-        )
-    return _NextObservationPlan(
-        best_candidates=tuple(winners),
-        evidence=_NextObservationEvidence(
-            degree=degree,
-            existing_runs=existing,
-            existing_runs_outside_nominal_domain=tuple(
-                run
-                for run in existing
-                if not nominal_minimum <= run.temperature_c <= nominal_maximum
-            ),
-            repeat_policy=repeat_policy,
-            nominal_minimum_temperature_c=nominal_minimum,
-            nominal_maximum_temperature_c=nominal_maximum,
-            moment=moment,
-            baseline=baseline,
-            comparisons=tuple(comparisons),
-            selected=_finalize_design(best, moment),
-        ),
-    )
-
-
-# Resource policy for the private exhaustive search, not a scientific threshold.
-# See docs/DESIGN.md for the benchmark envelope and counting rule.
-_MAX_COMPLETE_DESIGNS = 20_000
-
-
-class _CompleteDesignSearchLimitExceeded(RTDExperimentDesignError):
-    """The exact structurally eligible count exceeds the search budget."""
-
-    def __init__(self, space: _CompleteDesignSpace, limit: int) -> None:
-        self.space = space
-        self.limit = limit
-        try:
-            eligible, raw = str(space.eligible_count), str(space.raw_count)
-        except ValueError:
-            # Python limits decimal conversion of huge integers. Keep exact
-            # counts without changing the interpreter's process-wide limit.
-            eligible, raw = hex(space.eligible_count), hex(space.raw_count)
-        super().__init__(
-            "Exhaustive search not attempted: "
-            f"{eligible} structurally eligible designs "
-            f"({raw} raw) exceed the limit of {limit}"
-        )
-
-
-class _NoAdmissibleCompleteDesign(RTDExperimentDesignError):
-    """Every structurally eligible design failed the fitter's QR guardrails."""
-
-
-@dataclass(frozen=True, slots=True)
-class _CompleteDesignEvidence(_PlanningEvidence):
-    """Complete request and bounded evidence of a globally solved search."""
-
-    candidates: tuple[_PlanningRun, ...]
-    space: _CompleteDesignSpace
-    search_limit: int
-    admissible_count: int
-    rank_deficient_count: int
-    ill_conditioned_count: int
-    exact_tie_count: int
-    next_distinct_objective_variance_c2: float | None
-    search_method: Literal["exhaustive"] = "exhaustive"
-    status: Literal["globally_solved"] = "globally_solved"
-
-
-@dataclass(frozen=True, slots=True)
-class _CompleteDesignPlan:
-    """The lexicographically first minimizer, in display order only."""
-
-    runs: tuple[_PlanningRun, ...]
-    evidence: _CompleteDesignEvidence
-
-
-def _plan_complete_design(
-    model: RTDUncertaintyModel,
-    *,
-    candidates: Sequence[_PlanningRun],
-    run_count: int,
-    repeat_policy: _RepeatPolicy,
-    degree: int,
-    fitted_minimum_temperature_c: float,
-    fitted_maximum_temperature_c: float,
-    nominal_minimum_temperature_c: float,
-    nominal_maximum_temperature_c: float,
-    priority_intervals: tuple[_OperatingPriorityInterval, ...],
-    sensitivity_breakpoints_c: tuple[float, ...] = (),
-) -> _CompleteDesignPlan:
-    """Jointly minimize the computed J_T over the finite admissible run multisets.
-
-    See docs/DESIGN.md (Exhaustive complete-design search) and docs/REFERENCES.md
-    (Atkinson 2015 and NIST 5.5.2.1). Exhaustive search, strict binary64 ordering
-    and the resource ceiling are project policies. No intermediate design is
-    fixed by a greedy decision, and the returned tuple implies no run order.
-    """
-    profile = _plan_run_budget_profile(
-        model,
-        candidates=candidates,
-        minimum_run_count=run_count,
-        maximum_run_count=run_count,
-        repeat_policy=repeat_policy,
-        degree=degree,
-        fitted_minimum_temperature_c=fitted_minimum_temperature_c,
-        fitted_maximum_temperature_c=fitted_maximum_temperature_c,
-        nominal_minimum_temperature_c=nominal_minimum_temperature_c,
-        nominal_maximum_temperature_c=nominal_maximum_temperature_c,
-        priority_intervals=priority_intervals,
-        sensitivity_breakpoints_c=sensitivity_breakpoints_c,
-    )
-    row = profile.rows[0]
-    if row.status == "search_limit_exceeded":
-        raise _CompleteDesignSearchLimitExceeded(row.space, profile.search_limit)
-    if row.plan is None:
-        raise _NoAdmissibleCompleteDesign(
-            f"No numerically admissible design among {row.space.eligible_count} "
-            f"eligible designs ({row.rank_deficient_count} rank deficient, "
-            f"{row.ill_conditioned_count} ill-conditioned)"
-        )
-    return row.plan
-
-
-# Two independently computed objectives, each with a 5e-7 relative regression
-# envelope. See DESIGN.md (Deterministic floating-point ordering and ties).
-_BUDGET_RELATIVE_ALLOWANCE = 1.0e-6
-
-
-@dataclass(frozen=True, slots=True)
-class _RunBudgetRow:
-    """One budget, or the first over-limit budget of a proven over-limit tail."""
-
-    space: _CompleteDesignSpace
-    status: Literal["globally_solved", "search_limit_exceeded", "no_admissible_design"]
-    plan: _CompleteDesignPlan | None = None
-    rank_deficient_count: int = 0
-    ill_conditioned_count: int = 0
-    objective_reduction_c2: float | None = None
-    rms_reduction_c: float | None = None
-    blocked_extension_run_counts: tuple[int, ...] = ()
-    search_limit_through_run_count: int | None = None
-
-    @property
-    def run_count(self) -> int:
-        return self.space.run_count
-
-
-@dataclass(frozen=True, slots=True)
-class _RunBudgetProfile(_PlanningAssumptions):
-    """Independent exact-budget searches with a single frozen planning criterion."""
-
-    rows: tuple[_RunBudgetRow, ...]
-    minimum_run_count: int
-    maximum_run_count: int
-    candidates: tuple[_PlanningRun, ...]
-    fitted_minimum_temperature_c: float
-    fitted_maximum_temperature_c: float
-    priority_intervals: tuple[_OperatingPriorityInterval, ...]
-    sensitivity_breakpoints_c: tuple[float, ...]
-    moment: _SensitivityWeightedMomentMatrix | None
-    search_limit: int
-    relative_monotonicity_allowance: float = _BUDGET_RELATIVE_ALLOWANCE
-
-
-@dataclass(slots=True)
-class _BudgetOptimum:
-    """Temporary audit state. The result retains only the canonical winner."""
-
-    run_count: int
-    trace: _SensitivityWeightedTraceObjective
-    winners: list[tuple[int, ...]]
-
-
-def _check_budget_increases(
-    previous: list[_BudgetOptimum],
-    space: _CompleteDesignSpace,
-    repeat_policy: _RepeatPolicy,
-    objective: float,
-    rejected: set[tuple[int, ...]],
-) -> tuple[int, ...]:
-    """Check even nonadjacent budgets against the same frozen criterion.
-
-    DESIGN.md, Diminishing returns, and REFERENCES.md (Higham). An independent
-    row adds positive semidefinite information, so any admissible extension of
-    any earlier optimum suffices to bound the new minimum. The fitter's QR
-    guard can exclude every such extension. Verify that exception using the
-    actual rejected tuples, without a second QR solve or a greedy search.
-    """
-    blocked: list[int] = []
-    for earlier in previous:
-        increase = objective - earlier.trace.objective_variance_c2
-        if increase <= _BUDGET_RELATIVE_ALLOWANCE * objective:
-            continue
-        extra = space.run_count - earlier.run_count
-        candidates = range(space.candidate_count)
-        for winner in earlier.winners:
-            additions: Iterator[tuple[int, ...]]
-            if repeat_policy == "repeats_allowed":
-                additions = combinations_with_replacement(candidates, extra)
-            else:
-                used = set(winner)
-                additions = combinations(
-                    (i for i in candidates if i not in used), extra
-                )
-            for addition in additions:
-                if tuple(sorted(winner + addition)) not in rejected:
-                    raise RTDExperimentDesignError(
-                        "Budget monotonicity invariant failed between "
-                        f"{earlier.run_count} and {space.run_count} runs despite "
-                        "an admissible extension"
-                    )
-        blocked.append(earlier.run_count)
-    return tuple(blocked)
-
-
-def _search_complete_design(
-    space: _CompleteDesignSpace,
-    choices: tuple[_PlanningRun, ...],
-    repeat_policy: _RepeatPolicy,
-    nominal_minimum: float,
-    nominal_maximum: float,
-    moment: _SensitivityWeightedMomentMatrix,
-    previous: list[_BudgetOptimum] | None,
-) -> _RunBudgetRow:
-    """Solve one budget independently. Earlier optima only audit the result."""
-    best: _PolynomialDesignScore | None = None
-    winners: list[tuple[int, ...]] = []
-    rejected: set[tuple[int, ...]] = set()
-    runner_up: float | None = None
-    admissible = rank_deficient = ill_conditioned = ties = 0
-    for indices, distinct in space.designs():
-        runs = tuple(choices[i] for i in indices)
-        try:
-            score = _score_canonical_runs(runs, distinct, moment)
-        except _InadmissibleDesign as error:
-            # Only QR rejections exclude a design. Arithmetic or audit errors
-            # must abort the search because they could hide a better score.
-            if previous:
-                rejected.add(indices)
-            if error.condition_number is None:
-                rank_deficient += 1
-            else:
-                ill_conditioned += 1
-            continue
-        admissible += 1
-        objective = score.trace.objective_variance_c2
-        if best is None or objective < best.trace.objective_variance_c2:
-            if best is not None:
-                runner_up = best.trace.objective_variance_c2
-            best, winners, ties = score, [indices], 1
-        elif objective == best.trace.objective_variance_c2:
-            # Enumeration is lexicographic, so the first minimizer remains canonical.
-            ties += 1
-            if previous is not None:
-                winners.append(indices)
-        elif runner_up is None or objective < runner_up:
-            runner_up = objective
-
-    if admissible + rank_deficient + ill_conditioned != space.eligible_count:
-        raise RTDExperimentDesignError(
-            "Enumeration disagrees with structural preflight"
-        )
-    if best is None:
-        return _RunBudgetRow(
-            space=space,
-            status="no_admissible_design",
-            rank_deficient_count=rank_deficient,
-            ill_conditioned_count=ill_conditioned,
-        )
-
-    plan = _CompleteDesignPlan(
-        runs=tuple(choices[i] for i in winners[0]),
-        evidence=_CompleteDesignEvidence(
-            degree=len(moment.parameter_names) - 1,
-            candidates=choices,
-            repeat_policy=repeat_policy,
-            nominal_minimum_temperature_c=nominal_minimum,
-            nominal_maximum_temperature_c=nominal_maximum,
-            moment=moment,
-            selected=_finalize_design(best, moment),
-            space=space,
-            search_limit=_MAX_COMPLETE_DESIGNS,
-            admissible_count=admissible,
-            rank_deficient_count=rank_deficient,
-            ill_conditioned_count=ill_conditioned,
-            exact_tie_count=ties,
-            next_distinct_objective_variance_c2=runner_up,
-        ),
-    )
-    delta_j = delta_rms = None
-    blocked: tuple[int, ...] = ()
-    if previous is not None:
-        trace = best.trace
-        blocked = _check_budget_increases(
-            previous, space, repeat_policy, trace.objective_variance_c2, rejected
-        )
-        # DESIGN.md, Diminishing returns. Only consecutive solved budgets
-        # define a one-run reduction. Preserve plateaus and signed differences.
-        if previous and previous[-1].run_count == space.run_count - 1:
-            delta_j, delta_rms = previous[-1].trace.reductions_to(trace)
-        previous.append(_BudgetOptimum(space.run_count, trace, winners))
-
-    return _RunBudgetRow(
-        space=space,
-        status="globally_solved",
-        plan=plan,
-        rank_deficient_count=rank_deficient,
-        ill_conditioned_count=ill_conditioned,
-        objective_reduction_c2=delta_j,
-        rms_reduction_c=delta_rms,
-        blocked_extension_run_counts=blocked,
-    )
-
-
-def _plan_run_budget_profile(
-    model: RTDUncertaintyModel,
-    *,
-    candidates: Sequence[_PlanningRun],
-    minimum_run_count: int,
-    maximum_run_count: int,
-    repeat_policy: _RepeatPolicy,
-    degree: int,
-    fitted_minimum_temperature_c: float,
-    fitted_maximum_temperature_c: float,
-    nominal_minimum_temperature_c: float,
-    nominal_maximum_temperature_c: float,
-    priority_intervals: tuple[_OperatingPriorityInterval, ...],
-    sensitivity_breakpoints_c: tuple[float, ...] = (),
-) -> _RunBudgetProfile:
-    """Optimize each exact run count in the inclusive, structurally feasible range.
-
-    See DESIGN.md (Diminishing returns and Exhaustive complete-design search).
-    Apply the same limit separately to each budget. Never skip later distinct
-    designs after a gap. With repeats, a single over-limit row certifies the
-    remaining interval by monotonicity of the positive allocation counts.
-    """
-    degree = _validate_degree(degree)
-    choices, nominal_minimum, nominal_maximum = _validated_planning_candidates(
-        model,
-        candidates,
-        repeat_policy,
-        nominal_minimum_temperature_c,
-        nominal_maximum_temperature_c,
-    )
-    lower, upper, _ = _fitted_range(
-        fitted_minimum_temperature_c, fitted_maximum_temperature_c
-    )
-    for count in (minimum_run_count, maximum_run_count):
-        if isinstance(count, bool) or not isinstance(count, int):
-            raise TypeError("Run count must be an integer")
-    if minimum_run_count > maximum_run_count:
-        raise ValueError("Minimum run count cannot exceed maximum run count")
-    if repeat_policy == "distinct_only" and maximum_run_count > len(choices):
-        raise RTDExperimentDesignError(
-            "Run count cannot exceed the candidate count under distinct_only"
-        )
-
-    temperatures = tuple(run.temperature_c for run in choices)
-    rows: list[_RunBudgetRow] = []
-    previous: list[_BudgetOptimum] | None = (
-        [] if minimum_run_count < maximum_run_count else None
-    )
-    moment = None
-    for count in range(minimum_run_count, maximum_run_count + 1):
-        space = _complete_design_space(
-            temperatures,
-            run_count=count,
-            degree=degree,
-            repeats_allowed=repeat_policy == "repeats_allowed",
-            fitted_minimum_temperature_c=lower,
-            fitted_maximum_temperature_c=upper,
-        )
-        if space.eligible_count > _MAX_COMPLETE_DESIGNS:
-            tail = repeat_policy == "repeats_allowed"
-            rows.append(
-                _RunBudgetRow(
-                    space=space,
-                    status="search_limit_exceeded",
-                    search_limit_through_run_count=maximum_run_count if tail else count,
-                )
-            )
-            if tail:
-                break
-            continue
-
-        if moment is None:
-            moment = _sensitivity_weighted_moment_matrix(
-                model,
-                degree=degree,
-                fitted_minimum_temperature_c=lower,
-                fitted_maximum_temperature_c=upper,
-                nominal_minimum_temperature_c=nominal_minimum,
-                nominal_maximum_temperature_c=nominal_maximum,
-                priority_intervals=priority_intervals,
-                sensitivity_breakpoints_c=sensitivity_breakpoints_c,
-            )
-        rows.append(
-            _search_complete_design(
-                space,
-                choices,
-                repeat_policy,
-                nominal_minimum,
-                nominal_maximum,
-                moment,
-                previous,
-            )
-        )
-
-    # If every budget exceeded the limit, freeze the inputs without evaluating
-    # the nominal model. Otherwise reuse the validated quadrature inputs.
-    if moment is None:
-        priorities = _validated_priority_partition(
-            priority_intervals,
-            fitted_minimum_temperature_c=lower,
-            fitted_maximum_temperature_c=upper,
-        )
-        breakpoints = _validated_sensitivity_breakpoints(
-            sensitivity_breakpoints_c,
-            nominal_minimum_temperature_c=nominal_minimum,
-            nominal_maximum_temperature_c=nominal_maximum,
-        )
-    else:
-        priorities = moment.priority_intervals
-        breakpoints = moment.sensitivity_breakpoints_c
-    return _RunBudgetProfile(
-        rows=tuple(rows),
-        minimum_run_count=minimum_run_count,
-        maximum_run_count=maximum_run_count,
-        candidates=choices,
-        degree=degree,
-        repeat_policy=repeat_policy,
-        fitted_minimum_temperature_c=lower,
-        fitted_maximum_temperature_c=upper,
-        nominal_minimum_temperature_c=nominal_minimum,
-        nominal_maximum_temperature_c=nominal_maximum,
-        priority_intervals=priorities,
-        sensitivity_breakpoints_c=breakpoints,
-        moment=moment,
-        search_limit=_MAX_COMPLETE_DESIGNS,
     )

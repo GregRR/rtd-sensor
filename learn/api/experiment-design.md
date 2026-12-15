@@ -1,0 +1,177 @@
+---
+title: experiment_design API
+description: Choose a complete polynomial RTD calibration, plan one additional observation, or compare exact run budgets using a frozen design request.
+---
+
+# `rtd_sensor.experiment_design`
+
+**Target release 0.9.0 · Unreleased**
+
+The [calibration planning guide](../documentation/custom-models/calibration-fitting.md#plan-a-calibration)
+walks through a Pt100 example. Start by importing the module and a nominal model.
+
+```python
+from rtd_sensor import experiment_design as ed, pt100
+
+request = ed.PolynomialDesignRequest(
+    candidates=ed.candidate_grid(0, 100, spacing_c=25, standard_uncertainty_ohms=0.01),
+    degree=2,
+    repeat_policy="repeats_allowed",
+    fitted_minimum_temperature_c=0,
+    fitted_maximum_temperature_c=100,
+    nominal_minimum_temperature_c=0,
+    nominal_maximum_temperature_c=100,
+    priority_intervals=[ed.OperatingPriorityInterval(0, 100, 1)],
+)
+plan = ed.plan_complete_design(pt100, request, run_count=6)
+print(plan.runs)
+print(plan.weighted_rms_standard_uncertainty_c)
+```
+
+## Inputs
+
+```text
+CalibrationRun(temperature_c, standard_uncertainty_ohms)
+OperatingPriorityInterval(minimum_temperature_c, maximum_temperature_c,
+                          relative_weight_density)
+candidate_grid(minimum_temperature_c, maximum_temperature_c, *,
+               spacing_c, standard_uncertainty_ohms) -> tuple[CalibrationRun, ...]
+RepeatPolicy = Literal["distinct_only", "repeats_allowed"]
+```
+
+`CalibrationRun` describes one independent observation. Supply a finite
+temperature and a positive absolute resistance standard uncertainty in ohms.
+Each candidate temperature must be unique. Completed runs may repeat and
+carry different uncertainties. Measured resistances and residuals play no
+role in planning.
+
+`candidate_grid` assigns the same uncertainty to each candidate and includes
+both endpoints. The range must have positive width and spacing must be positive.
+For 0 through 10 °C with spacing 4 °C it returns 0, 4, 8 and 10 °C. Each
+position is calculated from the shortest decimal representations of the
+validated floats and rounded once. The helper rejects grids above 100,001
+candidates and spacings that yield duplicate binary64 temperatures. The
+exhaustive search has its own limit.
+
+### `PolynomialDesignRequest`
+
+```text
+PolynomialDesignRequest(
+    *,
+    candidates: Sequence[CalibrationRun],
+    degree: int,
+    repeat_policy: RepeatPolicy,
+    fitted_minimum_temperature_c: float,
+    fitted_maximum_temperature_c: float,
+    nominal_minimum_temperature_c: float,
+    nominal_maximum_temperature_c: float,
+    priority_intervals: Sequence[OperatingPriorityInterval],
+    sensitivity_breakpoints_c: Sequence[float] = (),
+)
+```
+
+All three operations accept the same frozen request. Construction copies the
+sequences into tuples, sorts candidates by temperature and checks the shared
+constraints. The request retains the midpoint as `planning_reference_temperature_c`.
+
+| Setting | Meaning |
+| --- | --- |
+| `degree` | Polynomial degree 1–12. Identification requires at least `degree + 1` distinct run temperatures. |
+| `repeat_policy` | Choose whether new runs can repeat a temperature. Each replicate uses the candidate's per-run uncertainty. |
+| Fitted limits | Full interval over which the polynomial is intended for use. A complete design must bracket it. |
+| Nominal limits | Declared sensitivity domain. It must cover the fitted range and every candidate, and stay inside any package model's range. |
+| `priority_intervals` | Ordered partition of the fitted range with positive widths, no gaps or overlaps, finite nonnegative densities per °C and at least one positive density. |
+| `sensitivity_breakpoints_c` | Strictly increasing interior points of the nominal domain where the sensitivity formula or continuity changes. Package model boundaries are detected automatically. |
+
+Pass the model separately. Built-in modules, catalog models, configurable
+models and objects satisfying `uncertainty.RTDUncertaintyModel` are supported.
+For third-party models the caller asserts finite positive `dT/dR` throughout
+the declared domain and continuity between declared breakpoints. Only evaluated
+values are checked. Each call captures fresh numerical evidence, so use a
+consistent nominal model when comparing independent calls.
+
+## Operations
+
+### `plan_complete_design(model, request, *, run_count)`
+
+Returns a `CompleteDesignPlan` for exactly `run_count` observations. `runs`
+is a temperature-sorted tuple with replicates adjacent. This order is for
+display. `evidence` is a `CompleteDesignEvidence` with the requested count,
+`space`, `search_limit`, numerical rejection counts, `admissible_count`,
+`exact_tie_count` and `next_distinct_objective_variance_c2` when available.
+The representative is the lexicographically first exact minimum.
+
+The exhaustive limit is 20,000 **structurally eligible designs per budget**.
+`CompleteDesignSpace` records raw and eligible counts, the run and candidate
+counts, minimum support size and the two endpoint group sizes. QR rejects rank
+loss or a scaled Householder R infinity-norm condition number above `1e10`.
+No heuristic fallback is used.
+
+### `plan_next_observation(model, request, *, existing_runs)`
+
+Supply a sequence of `CalibrationRun` values. The `NextObservationPlan` retains
+all exact `best_candidates` and the lowest-temperature representative as
+`best_candidate`. `NextObservationEvidence` includes the baseline, existing
+runs, `existing_runs_outside_nominal_domain` and one `CandidateComparison` per
+candidate. Each comparison identifies repeats, the augmented `DesignAssessment`
+and signed objective and RMS reductions if both scores exist. An assessment
+includes admissibility, rejection reason, condition number when available,
+distinct count, span coverage and the trace when admissible.
+
+`distinct_only` constrains only the new run. Existing observations outside
+the nominal domain remain in the fit geometry and are flagged. The polynomial
+must be justified across their span. The selected augmentation may still
+leave the fitted range incompletely covered.
+
+### `plan_run_budget_profile(model, request, *, minimum_run_count, maximum_run_count)`
+
+Returns a `RunBudgetProfile` with the inclusive bounds, request, frozen moment
+when evaluated, search limit, monotonicity allowance and a tuple of `RunBudgetRow`
+values. Both integer bounds must allow identification. For `distinct_only` the
+upper bound cannot exceed the candidate count.
+
+| `row.status` | Evidence |
+| --- | --- |
+| `globally_solved` | `row.plan` holds the independently optimized complete design. |
+| `search_limit_exceeded` | `row.space` gives counts for `row.run_count`. `search_limit_through_run_count` gives the inclusive end of the represented interval. With repeats this covers the remaining budgets. Distinct-only searches resume after gaps. |
+| `no_admissible_design` | Every eligible tuple failed QR. The row retains rank and conditioning rejection counts. Later budgets are still considered. |
+
+`objective_reduction_c2` and `rms_reduction_c` compare the preceding run
+count with the current one only when both are solved. A missing reduction is
+`None`. Plateaus and signed differences are preserved. A rise beyond the
+relative audit allowance of `1e-6` triggers a check against every earlier
+solved budget. `blocked_extension_run_counts` identifies earlier optima whose
+every extension failed QR. An unexplained increase fails the profile.
+
+## Reading a plan
+
+Both plan types expose `objective_variance_c2`, its square root
+`weighted_rms_standard_uncertainty_c` and `full_range_maximum`. Each plan's
+`evidence.request` retains the input settings. Numerical evidence is immutable.
+
+| Path under `plan.evidence` | Type and interpretation |
+| --- | --- |
+| `moment` | `SensitivityWeightedMomentMatrix` holds the normalized matrix, basis, priority and breakpoint data, quadrature error estimates and optional analytical `ResistanceSensitivityPiece` values. |
+| `selected` | `SelectedPolynomialDesignDiagnostics` combines the score and the separate maximum diagnostic. |
+| `selected.score` | `PolynomialDesignScore` records run temperatures, uncertainties, parameter rank, distinct count, fitted and observed ranges and `covers_complete_fitted_range`. |
+| `selected.score.covariance` | `ProspectivePolynomialCovariance` holds coefficient covariance in the common midpoint basis, scaling, solver and conditioning evidence. |
+| `selected.score.trace` | `SensitivityWeightedTraceObjective` includes the objective, RMS, integration error contribution and independent trace audit. |
+| `selected.full_range_maximum` | `MaximumPredictedTemperatureUncertainty` reports `established` with `MaximumUncertaintyLocation` values, including one-sided limits, or `not_established` with a reason for black-box models. |
+
+The criterion is **sensitivity-weighted I-optimality**. It minimizes
+priority-weighted mean fitted-curve temperature variance over a continuous
+range. [Atkinson (2015)](https://doi.org/10.1002/9781118445112.stat04090.pub2)
+also uses the name V-optimality. [NIST](https://www.itl.nist.gov/div898/handbook/pri/section5/pri52.htm)
+uses V-optimality for an average over specified points. Only exactly equal
+computed binary64 objectives tie. A tiny difference may have no practical
+experimental significance.
+
+## Errors
+
+Invalid scalar inputs and value objects raise `TypeError` or `ValueError`.
+Catch [`exceptions.RTDExperimentDesignError`](exceptions.md) for infeasibility,
+integration failures and numerical audit failures. For a single complete design,
+`RTDExperimentDesignLimitError` carries `space` and `limit`, while
+`RTDNoAdmissibleDesignError` carries `space`, `rank_deficient_count` and
+`ill_conditioned_count`. Both inherit from `RTDExperimentDesignError`.
+Exceptions from third-party model calls propagate unchanged.

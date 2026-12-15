@@ -15,6 +15,8 @@ RTDError(Exception)
 ├── InvalidPortableModelDefinitionError(ValueError)
 ├── InvalidRTDModelError(ValueError)
 ├── RTDExperimentDesignError(ValueError)
+│   ├── RTDExperimentDesignLimitError
+│   └── RTDNoAdmissibleDesignError
 ├── RTDFitError(ValueError)
 ├── RTDModelSelectionError(ValueError)
 └── UnknownRTDModelError(KeyError)
@@ -30,6 +32,12 @@ RTDError(Exception)
 | `InvalidPortableModelDefinitionError` | rtd-sensor 0.6.0 |
 | `RTDFitError` | rtd-sensor 0.6.0 |
 | `RTDExperimentDesignError` | rtd-sensor 0.9.0 |
+| `RTDExperimentDesignLimitError` | rtd-sensor 0.9.0 |
+| `RTDNoAdmissibleDesignError` | rtd-sensor 0.9.0 |
+
+[Complete-design planning](experiment-design.md#errors) distinguishes a search
+that exceeds the implementation limit from a completed search in which every
+design failed the numerical checks. Catch `RTDExperimentDesignError` for both.
 
 Use `RTDError` to catch package-owned RTD domain failures broadly while leaving
 unrelated acquisition/hardware exceptions untouched.

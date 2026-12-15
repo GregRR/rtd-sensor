@@ -52,6 +52,8 @@ errors without also catching unrelated hardware exceptions.
 | `InvalidPortableModelDefinitionError` | Portable artifact is malformed, unsupported, or invalid |
 | `RTDFitError` | Calibration fit cannot produce an acceptable model |
 | `RTDExperimentDesignError` | Calibration experiment planning cannot produce a valid design |
+| `RTDExperimentDesignLimitError` | The eligible design count exceeds the exhaustive search limit |
+| `RTDNoAdmissibleDesignError` | Every eligible complete design failed the numerical checks |
 | `RTDModelSelectionError` | Conflicting or unsupported model-selection declarations |
 
 Several retain compatibility with conventional Python exception families: for

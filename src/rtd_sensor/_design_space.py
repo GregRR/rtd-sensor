@@ -11,11 +11,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from math import comb
 
-from .exceptions import RTDExperimentDesignError
-
 
 @dataclass(frozen=True, slots=True)
-class _CompleteDesignSpace:
+class CompleteDesignSpace:
     """Counts and index bounds in the sorted table of unique candidates."""
 
     candidate_count: int
@@ -26,7 +24,7 @@ class _CompleteDesignSpace:
     raw_count: int
     eligible_count: int
 
-    def designs(self) -> Iterator[tuple[tuple[int, ...], int]]:
+    def _designs(self) -> Iterator[tuple[tuple[int, ...], int]]:
         """Yield each eligible sorted index tuple and support size exactly once.
 
         A prefix needs room for the missing distinct temperatures both in
@@ -75,7 +73,7 @@ def _complete_design_space(
     repeats_allowed: bool,
     fitted_minimum_temperature_c: float,
     fitted_maximum_temperature_c: float,
-) -> _CompleteDesignSpace:
+) -> CompleteDesignSpace:
     """Count feasible supports before quadrature or QR, using exact integers.
 
     See docs/DESIGN.md, Exhaustive complete-design search, and the finite
@@ -83,6 +81,8 @@ def _complete_design_space(
     project's span and distinct-temperature requirements. The caller supplies
     validated, strictly increasing temperatures and a positive-width range.
     """
+    from .exceptions import RTDExperimentDesignError
+
     if isinstance(run_count, bool) or not isinstance(run_count, int):
         raise TypeError("Run count must be an integer")
     m = len(temperatures_c)
@@ -127,7 +127,7 @@ def _complete_design_space(
             spanning_supports = comb(m, k) - missing_endpoint_count(m, k)
             eligible -= spanning_supports * comb(run_count - 1, k - 1)
 
-    return _CompleteDesignSpace(
+    return CompleteDesignSpace(
         candidate_count=m,
         run_count=run_count,
         minimum_distinct=p if repeats_allowed else run_count,

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+
+* Added `rtd_sensor.experiment_design` for polynomial calibration planning. Reuse a frozen `PolynomialDesignRequest` to select a complete design, recommend one next observation or compare exact run budgets. Results retain the sensitivity-weighted I-optimal criterion, uncertainty diagnostics, search evidence and scientific assumptions.
+* Added `candidate_grid` for endpoint-inclusive candidate sets and specific `RTDExperimentDesignError` subclasses for exhaustive search limits and numerical infeasibility.
+
 ### Fixed
 
 * The independent C11 binary64 consumer now rounds products before adding them in resistance-ratio calculations. This prevents fused multiply-add instructions from shifting published endpoints and causing false out-of-range results.

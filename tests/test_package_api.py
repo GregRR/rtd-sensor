@@ -6,6 +6,7 @@ from rtd_sensor import (
     batch,
     catalog,
     exceptions,
+    experiment_design,
     fitting,
     measurement,
     models,
@@ -79,6 +80,36 @@ def test_package_exports_exceptions_module() -> None:
     from rtd_sensor import exceptions as imported_exceptions
 
     assert imported_exceptions is exceptions
+
+
+def test_experiment_design_public_api() -> None:
+    assert set(experiment_design.__all__) == {
+        "CalibrationRun",
+        "CandidateComparison",
+        "CompleteDesignEvidence",
+        "CompleteDesignPlan",
+        "CompleteDesignSpace",
+        "DesignAssessment",
+        "MaximumPredictedTemperatureUncertainty",
+        "MaximumUncertaintyLocation",
+        "NextObservationEvidence",
+        "NextObservationPlan",
+        "OperatingPriorityInterval",
+        "PolynomialDesignRequest",
+        "PolynomialDesignScore",
+        "ProspectivePolynomialCovariance",
+        "RepeatPolicy",
+        "ResistanceSensitivityPiece",
+        "RunBudgetProfile",
+        "RunBudgetRow",
+        "SelectedPolynomialDesignDiagnostics",
+        "SensitivityWeightedMomentMatrix",
+        "SensitivityWeightedTraceObjective",
+        "candidate_grid",
+        "plan_complete_design",
+        "plan_next_observation",
+        "plan_run_budget_profile",
+    }
 
 
 def test_package_exports_fitting_module() -> None:
@@ -187,6 +218,7 @@ def test_package_public_api() -> None:
         "batch",
         "catalog",
         "exceptions",
+        "experiment_design",
         "fitting",
         "measurement",
         "models",
@@ -219,6 +251,8 @@ def test_exceptions_public_api() -> None:
         "InvalidPortableModelDefinitionError",
         "InvalidRTDModelError",
         "RTDExperimentDesignError",
+        "RTDExperimentDesignLimitError",
+        "RTDNoAdmissibleDesignError",
         "RTDFitError",
         "RTDError",
         "RTDModelSelectionError",
