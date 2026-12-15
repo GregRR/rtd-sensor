@@ -1660,21 +1660,50 @@ Delta J_N* = J_N* - J_(N+1)*
 The ``N + 1`` design need not contain the ``N`` design. A budget profile must not be
 constructed by greedily appending a point to the preceding row.
 
-Adding an independent observation contributes a positive-semidefinite information
-update. Therefore, whenever two budgets are both globally solved under the same
-candidate set and assumptions,
+The private profile accepts inclusive integer bounds. Both must allow at least
+``degree + 1`` runs, and the upper bound cannot exceed the candidate count under
+``distinct_only``. A single budget is valid. Every search uses the same frozen
+candidate table, sensitivity moment matrix, priorities and planning basis.
+Each solved row retains the full complete-design result. The row for ``N + 1``
+reports the signed variance and RMS reductions from ``N`` only when both rows
+are solved. The first row and comparisons across gaps have no one-run reduction.
+A computed plateau gives zero. Small negative reductions remain visible.
+
+**When monotonicity follows from the information update.** In the fixed planning
+basis, an independent run with ``x = phi(T) / u(R)`` adds ``x x^T`` to the
+information matrix. For a full-rank starting design with covariance ``C``, the
+Sherman–Morrison identity (Higham, 2020, in `docs/REFERENCES.md`) gives
 
 ```text
-J_(N+1)* <= J_N*
+C - C_augmented = (C x)(C x)^T / (1 + x^T C x)
 ```
 
-More generally, the globally optimal objective cannot increase as additional allowed
-runs are added. This Loewner-order monotonicity is a **provable implementation and
-test invariant**, not merely a descriptive expectation. An increase beyond the
-settled floating-point invariant allowance indicates an implementation or
-optimality-status error. Equality is permitted and represents a genuine computed
-plateau rather than a requirement that every extra run strictly improve the
-criterion.
+This difference is positive semidefinite. Every predicted variance and its
+nonnegatively weighted integral can only decrease or stay equal. The identity
+justifies the check. The implementation still scores each design with QR.
+
+For **exact** budgets ``N < K``, if any minimizing design at ``N`` has an
+admissible extension to ``K``, that extension bounds the larger optimum and
+``J_K* <= J_N*``. The larger optimizer may select entirely different runs.
+The fitter's per-design conditioning check matters here. Adding observations
+can change the scaled QR basis or worsen conditioning enough to exclude
+every extension, even when other designs at ``K`` are admissible.
+
+A deliberately extreme linear regression test demonstrates this distinction.
+Use unit sensitivity, uniform priority over ±1e-10 °C, distinct candidates at
+the endpoints with ``u(R) = 1 Ω`` and at ±2 °C with ``u(R) = 1.1e10 Ω``.
+The central pair minimizes ``J_2`` at about 0.667 °C². Both triples containing
+that pair exceed the ``1e10`` conditioning limit. The surviving triples give
+about 1.202 °C². All four points together pass and give about 0.539 °C².
+
+The profile checks **every earlier solved budget**, including across gaps.
+For an increase beyond the numerical allowance it verifies that all extensions
+of every earlier exact minimizer appear among the larger search's actual QR
+rejections. If even one extension was admissible, the profile fails its internal
+invariant. Otherwise the later row lists the affected earlier budgets in
+``blocked_extension_run_counts`` and retains both computed optima. The search
+discards the temporary tied tuples and QR rejection sets after the checks.
+No increase is silently clamped or used to change the selected design.
 
 ##### Result and evidence contract
 
@@ -1761,19 +1790,11 @@ winner means only that the stated deterministic computation produced a smaller
 improvement or prove that the exact real-arithmetic objectives are ordered at that
 scale. Evidence should therefore retain score separation where practical.
 
-That distinction matters because candidate covariance must be transformed from the
-candidate's scaled QR basis into the fixed planning basis. The 0.6.0 independent
-polynomial-fitting review measured about ``1.9e-10`` worst-case relative error at
-degree 12 for the related point-coefficient binomial re-centering transform. The
-covariance transformation uses the same change-of-basis matrix, but its end-to-end
-error in ``J_T`` has **not** yet been established and the earlier coefficient result
-must not be treated as a bound for covariance scoring. Before implementation is
-accepted, a dedicated degree-12 numerical study must compare the production
-covariance transformation and resulting ``J_T`` against an independent higher-
-precision/reference calculation, including deliberately close candidate scores and
-admissible systems near the conditioning guardrail. The measured envelope and margin
-become numerical validation evidence; they do not become a fuzzy optimization-tie
-threshold.
+The degree-12 studies in `tests/test_experiment_design.py` use independent
+high-precision information-matrix inversion, covariance re-centering and
+closed-form moments. They cover ordinary and near-guardrail systems, including
+objectives separated by about ``8e-8`` relative. A coefficient-only error estimate
+would miss the effects of covariance transformation and trace evaluation.
 
 One-step results retain all exact tied best candidates. If a convenience
 representative is needed, the lowest-temperature tied candidate is chosen only as a
@@ -1823,14 +1844,29 @@ requirement. Its acceptance budget includes the scalar quadrature error estimate
 the propagated ``M_T`` integration-error contribution, and trace roundoff rather
 than asking ``tau_J`` to cover all three effects.
 
-The true globally solved budget curve is non-increasing, but finite-precision QR,
-covariance re-centering, moment integration, and trace evaluation can perturb the
-computed values by more than ``tau_J`` alone. Before release, the same end-to-end
-numerical study required above must establish a fixed documented **budget-
-monotonicity invariant allowance** with an explicit margin. That allowance is used
-only to test the mathematical monotonicity invariant; it never changes candidate
-ranking or exact-tie semantics. An apparent globally solved increase beyond the fixed
-end-to-end allowance is an internal invariant failure.
+The budget comparison also includes QR, covariance re-centering and moment
+integration. In ``test_budget_degree_12_end_to_end_allowance_against_decimal``,
+the two near-guardrail candidate sets differ at a single temperature
+(``2.5e-6`` versus ``2.5000001e-6`` °C). At 13, 14 and 15 runs, each set yielded
+1, 9 and 50 admissible designs respectively. Against a 160-digit reference
+with unit sensitivity and uniform priority over [−1, 1] °C, the largest relative
+error in the 120 computed objectives was about ``3.39e-7`` on CPython 3.14
+(macOS arm64). The existing ``e = 5e-7`` per-score regression ceiling leaves a
+factor of about 1.47 on that measured maximum. This is empirical validation
+over the tested cases, with no universal error guarantee near the QR limit.
+
+If the exact objectives are non-increasing and each relative error is at most
+``e``, the earlier computed score divided by the later score is at least
+``(1 - e)/(1 + e)``. The fractional increase relative to the later score
+therefore cannot exceed ``2e/(1 + e)``. The private profile uses the slightly
+larger fixed allowance ``_BUDGET_RELATIVE_ALLOWANCE = 1e-6`` and checks for
+
+```text
+computed_J_K - computed_J_N > 1e-6 * computed_J_K
+```
+
+Only the extension audit uses this comparison. Ranking, tie counts, signed
+reductions and the separate ``tau_J`` trace audit retain their own semantics.
 
 ##### Nominal sensitivity domain and structural models
 
@@ -2217,10 +2253,18 @@ search ceiling is exceeded, all larger run budgets also exceed it. Budget-profil
 evidence and iteration logic must reflect this difference explicitly so a hole in a
 distinct-only profile is not mistaken for an internal error.
 
-Globally solved rows on either side of an unavailable budget remain comparable under
-the monotonic information argument: increasing the allowed run budget cannot increase
-the globally minimum ``J_T`` when a valid larger design exists under the same
-assumptions.
+The private profile applies the limit separately at each budget. A
+``search_limit_exceeded`` row retains raw and eligible counts at its starting
+budget. Its inclusive ``search_limit_through_run_count`` is the same budget for
+distinct-only searches and the requested maximum for repeats. This represents
+a proven over-limit suffix in one row. If every budget exceeds the limit, the
+request is retained without evaluating the model and the moment is absent.
+
+A ``no_admissible_design`` row retains the rank and conditioning rejection
+counts. Either repeat policy can recover at a later budget, so the search
+continues. Invalid requests and arithmetic, model or integration failures
+abort the profile. The monotonicity check across gaps uses the admissible
+extension condition described under Diminishing returns.
 
 ##### Required numerical and scientific validation
 
@@ -2263,7 +2307,8 @@ coverage includes at least:
 - pre-release performance benchmarks that publish the tested complete-design
   candidate/run envelope and justify the implementation search-space ceiling;
 - exact tie counts and canonical representative invariance to caller input order;
-- globally solved budget-profile non-increasing ``J_T`` behavior;
+- non-increasing budget objectives when admissible extensions exist, including
+  across gaps, and explicit evidence when QR rejects all optimal extensions;
 - noncontiguous exhaustive-search-limit gaps under distinct-only designs; and
 - monotonic search-space ceiling behavior under repeats-allowed designs.
 

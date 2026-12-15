@@ -18,8 +18,9 @@ from __future__ import annotations
 import math
 import sys
 from bisect import bisect_left
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from itertools import combinations, combinations_with_replacement
 from types import ModuleType
 from typing import Literal
 
@@ -1486,6 +1487,16 @@ class _SensitivityWeightedTraceObjective:
     trace_method: str
     audit_method: str
 
+    def reductions_to(
+        self, later: _SensitivityWeightedTraceObjective
+    ) -> tuple[float, float]:
+        """Signed Delta J and Delta RMS (DESIGN.md, Diminishing returns)."""
+        return (
+            self.objective_variance_c2 - later.objective_variance_c2,
+            self.weighted_rms_standard_uncertainty_c
+            - later.weighted_rms_standard_uncertainty_c,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class _PolynomialDesignScore:
@@ -1790,16 +1801,15 @@ class _CandidateComparison:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class _PlanningEvidence:
-    """Shared assumptions, frozen moments and diagnostics for the selected design."""
+class _PlanningAssumptions:
+    """Retain the scientific assumptions even if no budget can be solved."""
 
     degree: int
     repeat_policy: _RepeatPolicy
     nominal_minimum_temperature_c: float
     nominal_maximum_temperature_c: float
-    moment: _SensitivityWeightedMomentMatrix
-    selected: _SelectedPolynomialDesignDiagnostics
     fitted_model_family: Literal["polynomial"] = "polynomial"
+    criterion: str = _I_OPTIMAL_CRITERION
     assumptions: tuple[str, ...] = (
         "The objective is first-order mean fitted-curve temperature variance "
         "weighted by operating priority. Zero-weight regions are not optimized.",
@@ -1811,6 +1821,14 @@ class _PlanningEvidence:
         "and continuity between declared breakpoints. Only evaluated values "
         "are checked.",
     )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _PlanningEvidence(_PlanningAssumptions):
+    """Frozen moments and diagnostics for the selected design."""
+
+    moment: _SensitivityWeightedMomentMatrix
+    selected: _SelectedPolynomialDesignDiagnostics
 
 
 @dataclass(frozen=True, slots=True)
@@ -1997,13 +2015,7 @@ def _plan_next_observation(
                 # An independent row adds positive semidefinite information.
                 # Retain the computed changes in J_T and sqrt(J_T) separately,
                 # without rounding, clamping, or using either to break ties.
-                delta_j = (
-                    baseline.trace.objective_variance_c2 - trace.objective_variance_c2
-                )
-                delta_rms = (
-                    baseline.trace.weighted_rms_standard_uncertainty_c
-                    - trace.weighted_rms_standard_uncertainty_c
-                )
+                delta_j, delta_rms = baseline.trace.reductions_to(trace)
             if (
                 best is None
                 or trace.objective_variance_c2 < best.trace.objective_variance_c2
@@ -2114,40 +2126,137 @@ def _plan_complete_design(
     and the resource ceiling are project policies. No intermediate design is
     fixed by a greedy decision, and the returned tuple implies no run order.
     """
-    degree = _validate_degree(degree)
-    choices, nominal_minimum, nominal_maximum = _validated_planning_candidates(
+    profile = _plan_run_budget_profile(
         model,
-        candidates,
-        repeat_policy,
-        nominal_minimum_temperature_c,
-        nominal_maximum_temperature_c,
-    )
-    lower, upper, _ = _fitted_range(
-        fitted_minimum_temperature_c, fitted_maximum_temperature_c
-    )
-    space = _complete_design_space(
-        tuple(run.temperature_c for run in choices),
-        run_count=run_count,
+        candidates=candidates,
+        minimum_run_count=run_count,
+        maximum_run_count=run_count,
+        repeat_policy=repeat_policy,
         degree=degree,
-        repeats_allowed=repeat_policy == "repeats_allowed",
-        fitted_minimum_temperature_c=lower,
-        fitted_maximum_temperature_c=upper,
-    )
-    if space.eligible_count > _MAX_COMPLETE_DESIGNS:
-        raise _CompleteDesignSearchLimitExceeded(space, _MAX_COMPLETE_DESIGNS)
-
-    moment = _sensitivity_weighted_moment_matrix(
-        model,
-        degree=degree,
-        fitted_minimum_temperature_c=lower,
-        fitted_maximum_temperature_c=upper,
-        nominal_minimum_temperature_c=nominal_minimum,
-        nominal_maximum_temperature_c=nominal_maximum,
+        fitted_minimum_temperature_c=fitted_minimum_temperature_c,
+        fitted_maximum_temperature_c=fitted_maximum_temperature_c,
+        nominal_minimum_temperature_c=nominal_minimum_temperature_c,
+        nominal_maximum_temperature_c=nominal_maximum_temperature_c,
         priority_intervals=priority_intervals,
         sensitivity_breakpoints_c=sensitivity_breakpoints_c,
     )
+    row = profile.rows[0]
+    if row.status == "search_limit_exceeded":
+        raise _CompleteDesignSearchLimitExceeded(row.space, profile.search_limit)
+    if row.plan is None:
+        raise _NoAdmissibleCompleteDesign(
+            f"No numerically admissible design among {row.space.eligible_count} "
+            f"eligible designs ({row.rank_deficient_count} rank deficient, "
+            f"{row.ill_conditioned_count} ill-conditioned)"
+        )
+    return row.plan
+
+
+# Two independently computed objectives, each with a 5e-7 relative regression
+# envelope. See DESIGN.md (Deterministic floating-point ordering and ties).
+_BUDGET_RELATIVE_ALLOWANCE = 1.0e-6
+
+
+@dataclass(frozen=True, slots=True)
+class _RunBudgetRow:
+    """One budget, or the first over-limit budget of a proven over-limit tail."""
+
+    space: _CompleteDesignSpace
+    status: Literal["globally_solved", "search_limit_exceeded", "no_admissible_design"]
+    plan: _CompleteDesignPlan | None = None
+    rank_deficient_count: int = 0
+    ill_conditioned_count: int = 0
+    objective_reduction_c2: float | None = None
+    rms_reduction_c: float | None = None
+    blocked_extension_run_counts: tuple[int, ...] = ()
+    search_limit_through_run_count: int | None = None
+
+    @property
+    def run_count(self) -> int:
+        return self.space.run_count
+
+
+@dataclass(frozen=True, slots=True)
+class _RunBudgetProfile(_PlanningAssumptions):
+    """Independent exact-budget searches with a single frozen planning criterion."""
+
+    rows: tuple[_RunBudgetRow, ...]
+    minimum_run_count: int
+    maximum_run_count: int
+    candidates: tuple[_PlanningRun, ...]
+    fitted_minimum_temperature_c: float
+    fitted_maximum_temperature_c: float
+    priority_intervals: tuple[_OperatingPriorityInterval, ...]
+    sensitivity_breakpoints_c: tuple[float, ...]
+    moment: _SensitivityWeightedMomentMatrix | None
+    search_limit: int
+    relative_monotonicity_allowance: float = _BUDGET_RELATIVE_ALLOWANCE
+
+
+@dataclass(slots=True)
+class _BudgetOptimum:
+    """Temporary audit state. The result retains only the canonical winner."""
+
+    run_count: int
+    trace: _SensitivityWeightedTraceObjective
+    winners: list[tuple[int, ...]]
+
+
+def _check_budget_increases(
+    previous: list[_BudgetOptimum],
+    space: _CompleteDesignSpace,
+    repeat_policy: _RepeatPolicy,
+    objective: float,
+    rejected: set[tuple[int, ...]],
+) -> tuple[int, ...]:
+    """Check even nonadjacent budgets against the same frozen criterion.
+
+    DESIGN.md, Diminishing returns, and REFERENCES.md (Higham). An independent
+    row adds positive semidefinite information, so any admissible extension of
+    any earlier optimum suffices to bound the new minimum. The fitter's QR
+    guard can exclude every such extension. Verify that exception using the
+    actual rejected tuples, without a second QR solve or a greedy search.
+    """
+    blocked: list[int] = []
+    for earlier in previous:
+        increase = objective - earlier.trace.objective_variance_c2
+        if increase <= _BUDGET_RELATIVE_ALLOWANCE * objective:
+            continue
+        extra = space.run_count - earlier.run_count
+        candidates = range(space.candidate_count)
+        for winner in earlier.winners:
+            additions: Iterator[tuple[int, ...]]
+            if repeat_policy == "repeats_allowed":
+                additions = combinations_with_replacement(candidates, extra)
+            else:
+                used = set(winner)
+                additions = combinations(
+                    (i for i in candidates if i not in used), extra
+                )
+            for addition in additions:
+                if tuple(sorted(winner + addition)) not in rejected:
+                    raise RTDExperimentDesignError(
+                        "Budget monotonicity invariant failed between "
+                        f"{earlier.run_count} and {space.run_count} runs despite "
+                        "an admissible extension"
+                    )
+        blocked.append(earlier.run_count)
+    return tuple(blocked)
+
+
+def _search_complete_design(
+    space: _CompleteDesignSpace,
+    choices: tuple[_PlanningRun, ...],
+    repeat_policy: _RepeatPolicy,
+    nominal_minimum: float,
+    nominal_maximum: float,
+    moment: _SensitivityWeightedMomentMatrix,
+    previous: list[_BudgetOptimum] | None,
+) -> _RunBudgetRow:
+    """Solve one budget independently. Earlier optima only audit the result."""
     best: _PolynomialDesignScore | None = None
-    best_runs: tuple[_PlanningRun, ...] = ()
+    winners: list[tuple[int, ...]] = []
+    rejected: set[tuple[int, ...]] = set()
     runner_up: float | None = None
     admissible = rank_deficient = ill_conditioned = ties = 0
     for indices, distinct in space.designs():
@@ -2157,6 +2266,8 @@ def _plan_complete_design(
         except _InadmissibleDesign as error:
             # Only QR rejections exclude a design. Arithmetic or audit errors
             # must abort the search because they could hide a better score.
+            if previous:
+                rejected.add(indices)
             if error.condition_number is None:
                 rank_deficient += 1
             else:
@@ -2167,10 +2278,12 @@ def _plan_complete_design(
         if best is None or objective < best.trace.objective_variance_c2:
             if best is not None:
                 runner_up = best.trace.objective_variance_c2
-            best, best_runs, ties = score, runs, 1
+            best, winners, ties = score, [indices], 1
         elif objective == best.trace.objective_variance_c2:
             # Enumeration is lexicographic, so the first minimizer remains canonical.
             ties += 1
+            if previous is not None:
+                winners.append(indices)
         elif runner_up is None or objective < runner_up:
             runner_up = objective
 
@@ -2179,16 +2292,17 @@ def _plan_complete_design(
             "Enumeration disagrees with structural preflight"
         )
     if best is None:
-        raise _NoAdmissibleCompleteDesign(
-            f"No numerically admissible design among {space.eligible_count} eligible "
-            f"designs ({rank_deficient} rank deficient, "
-            f"{ill_conditioned} ill-conditioned)"
+        return _RunBudgetRow(
+            space=space,
+            status="no_admissible_design",
+            rank_deficient_count=rank_deficient,
+            ill_conditioned_count=ill_conditioned,
         )
 
-    return _CompleteDesignPlan(
-        runs=best_runs,
+    plan = _CompleteDesignPlan(
+        runs=tuple(choices[i] for i in winners[0]),
         evidence=_CompleteDesignEvidence(
-            degree=degree,
+            degree=len(moment.parameter_names) - 1,
             candidates=choices,
             repeat_policy=repeat_policy,
             nominal_minimum_temperature_c=nominal_minimum,
@@ -2203,4 +2317,155 @@ def _plan_complete_design(
             exact_tie_count=ties,
             next_distinct_objective_variance_c2=runner_up,
         ),
+    )
+    delta_j = delta_rms = None
+    blocked: tuple[int, ...] = ()
+    if previous is not None:
+        trace = best.trace
+        blocked = _check_budget_increases(
+            previous, space, repeat_policy, trace.objective_variance_c2, rejected
+        )
+        # DESIGN.md, Diminishing returns. Only consecutive solved budgets
+        # define a one-run reduction. Preserve plateaus and signed differences.
+        if previous and previous[-1].run_count == space.run_count - 1:
+            delta_j, delta_rms = previous[-1].trace.reductions_to(trace)
+        previous.append(_BudgetOptimum(space.run_count, trace, winners))
+
+    return _RunBudgetRow(
+        space=space,
+        status="globally_solved",
+        plan=plan,
+        rank_deficient_count=rank_deficient,
+        ill_conditioned_count=ill_conditioned,
+        objective_reduction_c2=delta_j,
+        rms_reduction_c=delta_rms,
+        blocked_extension_run_counts=blocked,
+    )
+
+
+def _plan_run_budget_profile(
+    model: RTDUncertaintyModel,
+    *,
+    candidates: Sequence[_PlanningRun],
+    minimum_run_count: int,
+    maximum_run_count: int,
+    repeat_policy: _RepeatPolicy,
+    degree: int,
+    fitted_minimum_temperature_c: float,
+    fitted_maximum_temperature_c: float,
+    nominal_minimum_temperature_c: float,
+    nominal_maximum_temperature_c: float,
+    priority_intervals: tuple[_OperatingPriorityInterval, ...],
+    sensitivity_breakpoints_c: tuple[float, ...] = (),
+) -> _RunBudgetProfile:
+    """Optimize each exact run count in the inclusive, structurally feasible range.
+
+    See DESIGN.md (Diminishing returns and Exhaustive complete-design search).
+    Apply the same limit separately to each budget. Never skip later distinct
+    designs after a gap. With repeats, a single over-limit row certifies the
+    remaining interval by monotonicity of the positive allocation counts.
+    """
+    degree = _validate_degree(degree)
+    choices, nominal_minimum, nominal_maximum = _validated_planning_candidates(
+        model,
+        candidates,
+        repeat_policy,
+        nominal_minimum_temperature_c,
+        nominal_maximum_temperature_c,
+    )
+    lower, upper, _ = _fitted_range(
+        fitted_minimum_temperature_c, fitted_maximum_temperature_c
+    )
+    for count in (minimum_run_count, maximum_run_count):
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise TypeError("Run count must be an integer")
+    if minimum_run_count > maximum_run_count:
+        raise ValueError("Minimum run count cannot exceed maximum run count")
+    if repeat_policy == "distinct_only" and maximum_run_count > len(choices):
+        raise RTDExperimentDesignError(
+            "Run count cannot exceed the candidate count under distinct_only"
+        )
+
+    temperatures = tuple(run.temperature_c for run in choices)
+    rows: list[_RunBudgetRow] = []
+    previous: list[_BudgetOptimum] | None = (
+        [] if minimum_run_count < maximum_run_count else None
+    )
+    moment = None
+    for count in range(minimum_run_count, maximum_run_count + 1):
+        space = _complete_design_space(
+            temperatures,
+            run_count=count,
+            degree=degree,
+            repeats_allowed=repeat_policy == "repeats_allowed",
+            fitted_minimum_temperature_c=lower,
+            fitted_maximum_temperature_c=upper,
+        )
+        if space.eligible_count > _MAX_COMPLETE_DESIGNS:
+            tail = repeat_policy == "repeats_allowed"
+            rows.append(
+                _RunBudgetRow(
+                    space=space,
+                    status="search_limit_exceeded",
+                    search_limit_through_run_count=maximum_run_count if tail else count,
+                )
+            )
+            if tail:
+                break
+            continue
+
+        if moment is None:
+            moment = _sensitivity_weighted_moment_matrix(
+                model,
+                degree=degree,
+                fitted_minimum_temperature_c=lower,
+                fitted_maximum_temperature_c=upper,
+                nominal_minimum_temperature_c=nominal_minimum,
+                nominal_maximum_temperature_c=nominal_maximum,
+                priority_intervals=priority_intervals,
+                sensitivity_breakpoints_c=sensitivity_breakpoints_c,
+            )
+        rows.append(
+            _search_complete_design(
+                space,
+                choices,
+                repeat_policy,
+                nominal_minimum,
+                nominal_maximum,
+                moment,
+                previous,
+            )
+        )
+
+    # If every budget exceeded the limit, freeze the inputs without evaluating
+    # the nominal model. Otherwise reuse the validated quadrature inputs.
+    if moment is None:
+        priorities = _validated_priority_partition(
+            priority_intervals,
+            fitted_minimum_temperature_c=lower,
+            fitted_maximum_temperature_c=upper,
+        )
+        breakpoints = _validated_sensitivity_breakpoints(
+            sensitivity_breakpoints_c,
+            nominal_minimum_temperature_c=nominal_minimum,
+            nominal_maximum_temperature_c=nominal_maximum,
+        )
+    else:
+        priorities = moment.priority_intervals
+        breakpoints = moment.sensitivity_breakpoints_c
+    return _RunBudgetProfile(
+        rows=tuple(rows),
+        minimum_run_count=minimum_run_count,
+        maximum_run_count=maximum_run_count,
+        candidates=choices,
+        degree=degree,
+        repeat_policy=repeat_policy,
+        fitted_minimum_temperature_c=lower,
+        fitted_maximum_temperature_c=upper,
+        nominal_minimum_temperature_c=nominal_minimum,
+        nominal_maximum_temperature_c=nominal_maximum,
+        priority_intervals=priorities,
+        sensitivity_breakpoints_c=breakpoints,
+        moment=moment,
+        search_limit=_MAX_COMPLETE_DESIGNS,
     )

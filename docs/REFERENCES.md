@@ -317,6 +317,15 @@ reducing average prediction variance can increase variance in some parts of the
 region, corroborating the decision to retain a separate full-range maximum predicted
 uncertainty diagnostic.
 
+Higham, N. J. (2020, September 29). *What is the Sherman–Morrison–Woodbury
+formula?* https://nhigham.com/2020/09/29/what-is-the-sherman-morrison-woodbury-formula/
+
+**Project use:** The rank-one inverse update establishes how an independent
+observation reduces the covariance of an existing design. Extending this
+argument to globally optimal exact run budgets requires an admissible extension
+of an earlier optimum. The guardrail check and its numerical allowance are
+project policies documented in `docs/DESIGN.md`.
+
 National Institute of Standards and Technology. (n.d.). *What are the steps of
 DOE?* NIST/SEMATECH Engineering Statistics Handbook, section 5.1.4.
 https://www.itl.nist.gov/div898/handbook/pri/section1/pri14.htm

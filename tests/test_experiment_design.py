@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from itertools import combinations, combinations_with_replacement
@@ -16,12 +16,13 @@ import pytest
 
 import rtd_sensor._experiment_design as experiment_design
 from rtd_sensor import pt100
-from rtd_sensor._design_space import _CompleteDesignSpace
+from rtd_sensor._design_space import _complete_design_space, _CompleteDesignSpace
 from rtd_sensor._experiment_design import (
     _full_range_maximum_predicted_temperature_uncertainty,
     _OperatingPriorityInterval,
     _plan_complete_design,
     _plan_next_observation,
+    _plan_run_budget_profile,
     _PlanningRun,
     _prospective_polynomial_covariance,
     _ProspectivePolynomialCovariance,
@@ -32,7 +33,7 @@ from rtd_sensor._experiment_design import (
     _stationary_roots_in_interval,
 )
 from rtd_sensor._protocols import RTDUncertaintyModel
-from rtd_sensor.exceptions import RTDExperimentDesignError
+from rtd_sensor.exceptions import RTDExperimentDesignError, RTDFitError
 from rtd_sensor.fitting import CalibrationObservation, fit_polynomial
 from rtd_sensor.models import (
     IEC60751RTDModel,
@@ -2568,3 +2569,454 @@ def test_complete_design_extreme_counts_retain_typed_limit_error() -> None:
         _complete_unit_plan([_PlanningRun(-1, 1), _PlanningRun(1, 1)], n)
     assert caught.value.space.raw_count == n + 1
     assert caught.value.space.eligible_count == n - 1
+
+
+def _unit_budget_profile(
+    candidates: Sequence[_PlanningRun],
+    minimum: int,
+    maximum: int,
+    *,
+    degree: int = 1,
+    policy: experiment_design._RepeatPolicy = "repeats_allowed",
+    model: RTDUncertaintyModel | None = None,
+    priorities: tuple[_OperatingPriorityInterval, ...] = (
+        _OperatingPriorityInterval(-1, 1, 1),
+    ),
+    breakpoints: tuple[float, ...] = (),
+) -> experiment_design._RunBudgetProfile:
+    return _plan_run_budget_profile(
+        model if model is not None else _ConstantSensitivityModel(1),
+        candidates=candidates,
+        minimum_run_count=minimum,
+        maximum_run_count=maximum,
+        degree=degree,
+        repeat_policy=policy,
+        fitted_minimum_temperature_c=-1,
+        fitted_maximum_temperature_c=1,
+        nominal_minimum_temperature_c=-2,
+        nominal_maximum_temperature_c=2,
+        priority_intervals=priorities,
+        sensitivity_breakpoints_c=breakpoints,
+    )
+
+
+@pytest.mark.parametrize("policy", ["distinct_only", "repeats_allowed"])
+def test_budget_profile_matches_independent_exact_enumeration(
+    policy: experiment_design._RepeatPolicy,
+) -> None:
+    candidates = [
+        _PlanningRun(-2, 0.5),
+        _PlanningRun(-1, 0.25),
+        _PlanningRun(-0.25, 1),
+        _PlanningRun(0.5, 1.5),
+        _PlanningRun(1, 2),
+        _PlanningRun(2, 2),
+    ]
+    profile = _unit_budget_profile(candidates, 2, 6, policy=policy)
+    assert profile == _unit_budget_profile(candidates[::-1], 2, 6, policy=policy)
+    assert profile.minimum_run_count == 2
+    assert profile.maximum_run_count == 6
+    assert profile.repeat_policy == policy
+    assert profile.candidates == tuple(candidates)
+    assert profile.search_limit == experiment_design._MAX_COMPLETE_DESIGNS
+    assert profile.relative_monotonicity_allowance == 1e-6
+    assert len(profile.rows) == 5
+    previous = None
+    for n, row in enumerate(profile.rows, start=2):
+        raw = (
+            combinations(candidates, n)
+            if policy == "distinct_only"
+            else combinations_with_replacement(candidates, n)
+        )
+        exact = min(
+            _exact_linear_objective(runs)
+            for runs in raw
+            if runs[0].temperature_c <= -1 and runs[-1].temperature_c >= 1
+        )
+        assert row.run_count == n
+        assert row.status == "globally_solved"
+        assert row.plan is not None
+        assert row.plan == _complete_unit_plan(candidates, n, policy=policy)
+        assert row.plan.evidence.space == row.space
+        assert row.plan.evidence.moment is profile.moment
+        assert row.blocked_extension_run_counts == ()
+        assert row.search_limit_through_run_count is None
+        assert _exact_linear_objective(row.plan.runs) == exact
+        trace = row.plan.evidence.selected.score.trace
+        assert trace.objective_variance_c2 == pytest.approx(exact, rel=1e-14)
+        assert trace.weighted_rms_standard_uncertainty_c == pytest.approx(
+            math.sqrt(exact), rel=1e-14
+        )
+        if previous is None:
+            assert row.objective_reduction_c2 is row.rms_reduction_c is None
+        else:
+            assert previous.objective_variance_c2 >= trace.objective_variance_c2
+            assert row.objective_reduction_c2 == (
+                previous.objective_variance_c2 - trace.objective_variance_c2
+            )
+            assert row.rms_reduction_c == (
+                previous.weighted_rms_standard_uncertainty_c
+                - trace.weighted_rms_standard_uncertainty_c
+            )
+        previous = trace
+
+
+def test_budget_profile_reoptimizes_and_retains_exact_tie_evidence() -> None:
+    candidates = [_PlanningRun(t, 1) for t in (-2, -1, 0, 1, 2)]
+    small, large = _unit_budget_profile(candidates, 3, 4).rows
+    assert small.plan is not None and large.plan is not None
+    assert small.plan.evidence.selected.score.run_temperatures_c == (-2, 0, 2)
+    assert large.plan.evidence.selected.score.run_temperatures_c == (-2, -2, 2, 2)
+    tied = _unit_budget_profile([r for r in candidates if r.temperature_c], 3, 3)
+    assert len(tied.rows) == 1
+    row = tied.rows[0]
+    assert row.plan is not None
+    assert row.plan.evidence.exact_tie_count == 2
+    assert row.plan.evidence.selected.score.run_temperatures_c == (-2, -1, 2)
+    assert row.objective_reduction_c2 is row.rms_reduction_c is None
+
+
+def test_budget_profile_freezes_criterion_once_and_keeps_each_maximum(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = [_PlanningRun(t, 1) for t in (-1, 0, 1)]
+    priorities = (
+        _OperatingPriorityInterval(-1, 0, 0),
+        _OperatingPriorityInterval(0, 1, 3),
+    )
+    moment = Mock(wraps=experiment_design._sensitivity_weighted_moment_matrix)
+    maximum = Mock(wraps=experiment_design._maximum_from_pieces)
+    monkeypatch.setattr(
+        experiment_design, "_sensitivity_weighted_moment_matrix", moment
+    )
+    monkeypatch.setattr(experiment_design, "_maximum_from_pieces", maximum)
+    profile = _unit_budget_profile(
+        candidates, 2, 5, model=pt100, priorities=priorities, breakpoints=(0.5,)
+    )
+    moment.assert_called_once()
+    assert maximum.call_count == 4
+    assert profile.moment is not None
+    assert profile.moment.structural_partition_c == (-1, 0, 0.5, 1)
+    assert profile.priority_intervals == priorities
+    assert profile.sensitivity_breakpoints_c == (0.5,)
+    for row in profile.rows:
+        assert row.plan is not None
+        assert row.plan.evidence.moment is profile.moment
+        assert row.plan.evidence.selected.full_range_maximum.status == "established"
+        assert row.plan.evidence.selected.score.covers_complete_fitted_range
+    model = _ConstantSensitivityModel(2)
+    frozen = _unit_budget_profile(candidates, 2, 4, model=model)
+    original = hash(frozen)
+    model.sensitivity_celsius_per_ohm = -1
+    candidates.clear()
+    assert len(model.evaluated_temperatures) == 31
+    assert hash(frozen) == original
+    assert frozen.moment is not None
+    assert frozen.moment.moment_matrix[0][0] == pytest.approx(4)
+    with pytest.raises(FrozenInstanceError):
+        frozen.rows[0].objective_reduction_c2 = 1  # type: ignore[misc]
+
+
+def test_budget_profile_resumes_after_distinct_search_limit_gap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = [_PlanningRun(t, 1) for t in (-1, -0.8, -0.5, 0.5, 0.75, 1)]
+    monkeypatch.setattr(experiment_design, "_MAX_COMPLETE_DESIGNS", 4)
+    score = Mock(wraps=experiment_design._score_canonical_runs)
+    monkeypatch.setattr(experiment_design, "_score_canonical_runs", score)
+    rows = _unit_budget_profile(candidates, 2, 6, policy="distinct_only").rows
+    assert [row.space.eligible_count for row in rows] == [1, 4, 6, 4, 1]
+    assert score.call_count == 10
+    assert [row.status for row in rows] == [
+        "globally_solved",
+        "globally_solved",
+        "search_limit_exceeded",
+        "globally_solved",
+        "globally_solved",
+    ]
+    assert rows[2].plan is None
+    assert rows[2].search_limit_through_run_count == 4
+    for i in (0, 2, 3):
+        assert rows[i].objective_reduction_c2 is rows[i].rms_reduction_c is None
+    for i in (1, 4):
+        assert rows[i].objective_reduction_c2 is not None
+        assert rows[i].rms_reduction_c is not None
+    # Starting in the gap still permits the later budgets to be solved.
+    assert (
+        _unit_budget_profile(candidates, 4, 6, policy="distinct_only").rows == rows[2:]
+    )
+
+
+def test_budget_profile_proves_entire_repeated_tail_without_iterating_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = [_PlanningRun(t, 1) for t in (-1, 0, 1)]
+    monkeypatch.setattr(experiment_design, "_MAX_COMPLETE_DESIGNS", 3)
+    count = Mock(wraps=_complete_design_space)
+    monkeypatch.setattr(experiment_design, "_complete_design_space", count)
+    profile = _unit_budget_profile(candidates, 2, 10**30)
+    assert count.call_count == 3
+    assert [r.space.eligible_count for r in profile.rows] == [1, 3, 6]
+    last = profile.rows[-1]
+    assert last.status == "search_limit_exceeded"
+    assert last.space.raw_count == 15
+    assert last.run_count == 4
+    assert last.search_limit_through_run_count == profile.maximum_run_count == 10**30
+    assert last.plan is None
+    assert last.objective_reduction_c2 is last.rms_reduction_c is None
+    model = _ConstantSensitivityModel(1)
+    skipped = _unit_budget_profile(candidates, 4, 10**30, model=model)
+    assert skipped.rows == (last,)
+    assert skipped.moment is None
+    assert skipped.candidates == tuple(candidates)
+    assert skipped.assumptions == profile.assumptions
+    assert skipped.criterion == "sensitivity_weighted_i_optimal"
+    assert skipped.fitted_model_family == "polynomial"
+    assert not model.evaluated_temperatures
+
+
+def test_budget_profile_numeric_unavailability_can_recover() -> None:
+    candidates = [_PlanningRun(-1, 1), _PlanningRun(1, 1.1e10)]
+    two, three, four = _unit_budget_profile(candidates, 2, 4).rows
+    assert two.status == "no_admissible_design"
+    assert two.ill_conditioned_count == two.space.eligible_count == 1
+    assert two.rank_deficient_count == 0
+    assert two.plan is None
+    assert two.search_limit_through_run_count is None
+    assert three.plan is not None and four.plan is not None
+    assert three.ill_conditioned_count == 1
+    assert three.plan.evidence.selected.score.run_temperatures_c == (-1, 1, 1)
+    for row in (two, three):
+        assert row.objective_reduction_c2 is row.rms_reduction_c is None
+    assert four.objective_reduction_c2 is not None and four.objective_reduction_c2 > 0
+    unusable = _unit_budget_profile([candidates[0], _PlanningRun(1, 1e12)], 2, 4)
+    assert all(r.status == "no_admissible_design" for r in unusable.rows)
+
+
+def test_budget_profile_permits_genuine_binary64_plateau() -> None:
+    candidates = [_PlanningRun(-1, 1), _PlanningRun(0, 1e10), _PlanningRun(1, 1)]
+    last = _unit_budget_profile(candidates, 2, 3, policy="distinct_only").rows[-1]
+    assert last.objective_reduction_c2 == last.rms_reduction_c == 0
+    assert last.blocked_extension_run_counts == ()
+
+
+def test_budget_profile_detects_loss_of_every_admissible_extension() -> None:
+    # Rescaling the design to the exterior points makes both extensions of
+    # the precise central pair fail the QR guard. Each surviving triple has
+    # only one central observation. With both exterior points the four-run
+    # design passes the conditioning check again.
+    h = 1e-10
+    candidates = [
+        _PlanningRun(-2, 1.1e10),
+        _PlanningRun(-h, 1),
+        _PlanningRun(h, 1),
+        _PlanningRun(2, 1.1e10),
+    ]
+    profile = _plan_run_budget_profile(
+        _ConstantSensitivityModel(1),
+        candidates=candidates,
+        degree=1,
+        repeat_policy="distinct_only",
+        minimum_run_count=2,
+        maximum_run_count=4,
+        fitted_minimum_temperature_c=-h,
+        fitted_maximum_temperature_c=h,
+        nominal_minimum_temperature_c=-2,
+        nominal_maximum_temperature_c=2,
+        priority_intervals=(_OperatingPriorityInterval(-h, h, 1),),
+    )
+    two, three, four = profile.rows
+    assert two.plan is not None and three.plan is not None and four.plan is not None
+    assert two.plan.runs == tuple(candidates[1:3])
+    assert three.ill_conditioned_count == 2
+    assert three.blocked_extension_run_counts == (2,)
+    assert four.blocked_extension_run_counts == ()
+    assert four.ill_conditioned_count == 0
+    # Integrate analytically in x=T/h, with observations at +/-1 and +/-2e10.
+    # The triple has one precise point, and two weak symmetric exterior points.
+    triple = _exact_linear_objective(
+        [_PlanningRun(-2e10, 1.1e10), _PlanningRun(1, 1), _PlanningRun(2e10, 1.1e10)]
+    )
+    assert three.objective_reduction_c2 == pytest.approx(2 / 3 - triple)
+    assert three.rms_reduction_c == pytest.approx(math.sqrt(2 / 3) - math.sqrt(triple))
+    assert four.plan.evidence.selected.score.trace.objective_variance_c2 < 2 / 3
+
+
+@pytest.mark.parametrize("policy", ["distinct_only", "repeats_allowed"])
+def test_budget_invariant_requires_every_exact_minimizer_to_be_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+    policy: experiment_design._RepeatPolicy,
+) -> None:
+    # Two tied minima at N=3. Simulate a larger objective at N=4, with a QR
+    # rejection for every extension of the canonical winner only. The other
+    # minimizer still has an admissible extension, so the increase must fail.
+    candidates = [_PlanningRun(t, 1 if t else 1e8) for t in (-2, -1, 0, 1, 2)]
+    _force_budget_objectives(monkeypatch, {4: 1.0})
+    original = experiment_design._score_canonical_runs
+    blocked = [{-2, -1, 2}]
+
+    def score(
+        runs: tuple[_PlanningRun, ...],
+        distinct: int,
+        moment: experiment_design._SensitivityWeightedMomentMatrix,
+    ) -> experiment_design._PolynomialDesignScore:
+        if len(runs) == 4:
+            support = {r.temperature_c for r in runs}
+            if any(winner <= support for winner in blocked):
+                raise experiment_design._InadmissibleDesign(RTDFitError("rank loss"))
+        return original(runs, distinct, moment)
+
+    monkeypatch.setattr(experiment_design, "_score_canonical_runs", score)
+    with pytest.raises(RTDExperimentDesignError, match="monotonicity invariant"):
+        _unit_budget_profile(candidates, 3, 4, policy=policy)
+    blocked.append({-2, 1, 2})
+    first, last = _unit_budget_profile(candidates, 3, 4, policy=policy).rows
+    assert first.plan is not None and first.plan.evidence.exact_tie_count == 2
+    assert last.blocked_extension_run_counts == (3,)
+    assert last.rank_deficient_count > 0
+
+
+def _force_budget_objectives(
+    monkeypatch: pytest.MonkeyPatch, objectives: dict[int, float]
+) -> None:
+    original = experiment_design._score_canonical_runs
+
+    def score(
+        runs: tuple[_PlanningRun, ...],
+        distinct: int,
+        moment: experiment_design._SensitivityWeightedMomentMatrix,
+    ) -> experiment_design._PolynomialDesignScore:
+        result = original(runs, distinct, moment)
+        if len(runs) not in objectives:
+            return result
+        value = objectives[len(runs)]
+        return replace(
+            result,
+            trace=replace(
+                result.trace,
+                objective_variance_c2=value,
+                weighted_rms_standard_uncertainty_c=math.sqrt(value),
+            ),
+        )
+
+    monkeypatch.setattr(experiment_design, "_score_canonical_runs", score)
+
+
+@pytest.mark.parametrize("scale", [1e-250, 1.0, 1e250])
+def test_budget_invariant_fixed_relative_margin_never_clamps_scores(
+    monkeypatch: pytest.MonkeyPatch, scale: float
+) -> None:
+    candidates = [_PlanningRun(-1, 1), _PlanningRun(1, 1)]
+    boundary = scale - 1e-6 * scale
+    objectives = {2: math.nextafter(boundary, math.inf), 3: scale}
+    _force_budget_objectives(monkeypatch, objectives)
+    small, large = _unit_budget_profile(candidates, 2, 3).rows
+    assert small.plan is not None and large.plan is not None
+    assert (
+        small.plan.evidence.selected.score.trace.objective_variance_c2 == objectives[2]
+    )
+    assert large.plan.evidence.exact_tie_count == 2
+    assert large.objective_reduction_c2 == objectives[2] - scale < 0
+    assert large.rms_reduction_c == math.sqrt(objectives[2]) - math.sqrt(scale) < 0
+    assert large.blocked_extension_run_counts == ()
+    objectives[2] = math.nextafter(boundary, 0)
+    with pytest.raises(RTDExperimentDesignError, match="monotonicity invariant"):
+        _unit_budget_profile(candidates, 2, 3)
+
+
+def test_budget_invariant_checks_across_gaps_and_accumulated_drift(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = [_PlanningRun(t, 1) for t in (-1, -0.5, 0, 0.5, 1)]
+    objectives = {2: 1.0, 3: 1.0000006, 4: 1.0000012, 5: 2.0}
+    _force_budget_objectives(monkeypatch, objectives)
+    with pytest.raises(RTDExperimentDesignError, match="between 2 and 4 runs"):
+        _unit_budget_profile(candidates, 2, 4)
+    monkeypatch.setattr(experiment_design, "_MAX_COMPLETE_DESIGNS", 1)
+    with pytest.raises(RTDExperimentDesignError, match="between 2 and 5 runs"):
+        _unit_budget_profile(candidates, 2, 5, policy="distinct_only")
+
+
+@pytest.mark.parametrize("delta", [2.5e-6, 2.5000001e-6])
+def test_budget_degree_12_end_to_end_allowance_against_decimal(
+    monkeypatch: pytest.MonkeyPatch, delta: float
+) -> None:
+    # Compare every QR-admissible computed score to an independent 160-digit
+    # information inverse and closed-form integral. These nearly coincident
+    # candidate pairs exercise the 1e10 guard and close-score regime.
+    candidates = [_PlanningRun(t, 0.01) for t in _near_guardrail_temperatures(delta)]
+    original = experiment_design._score_canonical_runs
+    references: dict[int, list[Decimal]] = {13: [], 14: [], 15: []}
+
+    def checked_score(
+        runs: tuple[_PlanningRun, ...],
+        distinct: int,
+        moment: experiment_design._SensitivityWeightedMomentMatrix,
+    ) -> experiment_design._PolynomialDesignScore:
+        score = original(runs, distinct, moment)
+        with localcontext() as context:
+            context.prec = 160
+            _, reference = _decimal_degree_12_reference(
+                tuple(r.temperature_c for r in runs),
+                tuple(r.standard_uncertainty_ohms for r in runs),
+                reference_temperature_c=0,
+                operating_half_range_c=1,
+            )
+            references[len(runs)].append(reference)
+            assert (
+                _relative_objective_error(score.trace.objective_variance_c2, reference)
+                < 5e-7
+            )
+        return score
+
+    monkeypatch.setattr(experiment_design, "_score_canonical_runs", checked_score)
+    profile = _unit_budget_profile(candidates, 13, 15, degree=12)
+    assert [r.space.eligible_count for r in profile.rows] == [1, 13, 91]
+    assert [len(values) for values in references.values()] == [1, 9, 50]
+    previous = Decimal("Infinity")
+    for row in profile.rows:
+        assert row.plan is not None
+        assert row.blocked_extension_run_counts == ()
+        minimum = min(references[row.run_count])
+        assert minimum < previous
+        previous = minimum
+        actual = row.plan.evidence.selected.score.trace.objective_variance_c2
+        assert _relative_objective_error(actual, minimum) < 5e-7
+
+
+@pytest.mark.parametrize(
+    "minimum, maximum, error, reason",
+    [
+        (True, 3, TypeError, "integer"),
+        (2, False, TypeError, "integer"),
+        (2.0, 3, TypeError, "integer"),
+        (2, 3.0, TypeError, "integer"),
+        (3, 2, ValueError, "cannot exceed"),
+        (2, 4, RTDExperimentDesignError, "cannot exceed"),
+        (1, 3, RTDExperimentDesignError, "at least 2 runs"),
+    ],
+)
+def test_budget_profile_rejects_invalid_bounds_before_search(
+    minimum: int, maximum: int, error: type[Exception], reason: str
+) -> None:
+    candidates = [_PlanningRun(t, 1) for t in (-1, 0, 1)]
+    model = _ConstantSensitivityModel(1)
+    with pytest.raises(error, match=reason):
+        _unit_budget_profile(
+            candidates, minimum, maximum, policy="distinct_only", model=model
+        )
+    assert not model.evaluated_temperatures
+
+
+def test_budget_profile_propagates_later_arithmetic_and_model_failures() -> None:
+    # The first budget succeeds. The only triple includes an unrepresentable
+    # weight, so the comparison cannot safely return a partial profile.
+    candidates = [_PlanningRun(-1, 1), _PlanningRun(0, 1e-200), _PlanningRun(1, 1)]
+    with pytest.raises(RTDExperimentDesignError, match="weighting range"):
+        _unit_budget_profile(candidates, 2, 3, policy="distinct_only")
+    failure = ValueError("failure in a third-party model")
+    model = Mock(spec=_ConstantSensitivityModel)
+    model.temperature_sensitivity_celsius_per_ohm.side_effect = failure
+    with pytest.raises(ValueError) as caught:
+        _unit_budget_profile(candidates, 2, 3, model=model)
+    assert caught.value is failure
