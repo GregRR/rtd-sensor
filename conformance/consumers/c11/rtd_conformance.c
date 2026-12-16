@@ -28,6 +28,90 @@ static double rounded_product(double left, double right) {
     return product;
 }
 
+static double table_slope(const rtd_table_point *left) {
+    return (left[1].resistance_ohms - left[0].resistance_ohms) /
+           (left[1].temperature_c - left[0].temperature_c);
+}
+
+rtd_conformance_status rtd_validate_table(const rtd_table *table) {
+    size_t i;
+    if (table == NULL || table->points == NULL || table->count < 2) {
+        return RTD_CONFORMANCE_INVALID_MODEL;
+    }
+    for (i = 0; i < table->count; ++i) {
+        const rtd_table_point *p = &table->points[i];
+        if (!isfinite(p->temperature_c) || !isfinite(p->resistance_ohms) ||
+            p->resistance_ohms <= 0.0) {
+            return RTD_CONFORMANCE_INVALID_MODEL;
+        }
+        if (i > 0) {
+            double slope;
+            if (p->temperature_c <= p[-1].temperature_c ||
+                p->resistance_ohms <= p[-1].resistance_ohms) {
+                return RTD_CONFORMANCE_INVALID_MODEL;
+            }
+            slope = table_slope(p - 1);
+            if (!isfinite(slope) || slope <= 0.0) {
+                return RTD_CONFORMANCE_INVALID_MODEL;
+            }
+        }
+    }
+    return RTD_CONFORMANCE_OK;
+}
+
+static double table_coordinate(const rtd_table_point *point, int inverse) {
+    return inverse ? point->resistance_ohms : point->temperature_c;
+}
+
+rtd_conformance_result rtd_table_evaluate(
+    const rtd_table *table,
+    rtd_table_operation operation,
+    double input
+) {
+    const int inverse = operation == RTD_TABLE_INVERSE;
+    const rtd_table_point *points = table->points;
+    size_t low = 0;
+    size_t high = table->count - 1;
+    double slope;
+    double value;
+
+    if (!isfinite(input) || (inverse && input <= 0.0)) {
+        return result(RTD_CONFORMANCE_INVALID_INPUT, NAN);
+    }
+    if (input < table_coordinate(&points[low], inverse)) {
+        return result(RTD_CONFORMANCE_OUT_OF_RANGE_LOW, NAN);
+    }
+    if (input > table_coordinate(&points[high], inverse)) {
+        return result(RTD_CONFORMANCE_OUT_OF_RANGE_HIGH, NAN);
+    }
+    /* Route interior knots right, retaining the final interval at the end. */
+    while (high - low > 1) {
+        const size_t mid = low + (high - low) / 2;
+        if (input < table_coordinate(&points[mid], inverse)) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    slope = table_slope(&points[low]);
+    if (operation == RTD_TABLE_DR_DT) {
+        value = slope;
+    } else if (operation == RTD_TABLE_DT_DR) {
+        value = 1.0 / slope;
+    } else if (input == table_coordinate(&points[high], inverse)) {
+        /* Re-evaluation from the slope can miss the last row by one ULP. */
+        value = table_coordinate(&points[high], !inverse);
+    } else if (inverse) {
+        value = points[low].temperature_c +
+                (input - points[low].resistance_ohms) / slope;
+    } else {
+        value = points[low].resistance_ohms +
+                rounded_product(slope, input - points[low].temperature_c);
+    }
+    return isfinite(value) ? result(RTD_CONFORMANCE_OK, value)
+                           : result(RTD_CONFORMANCE_CALCULATION_FAILURE, NAN);
+}
+
 static double polynomial_value(
     const double *coefficients,
     size_t coefficient_count,

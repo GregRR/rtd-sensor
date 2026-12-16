@@ -5,7 +5,8 @@ This directory contains the stable language-neutral conformance-v1 artifacts for
 
 The JSON Schemas under `v1/schemas/` define the structure of conformance-v1
 catalogs and vector sets. The catalog files `v1/characteristics.json`,
-`v1/models.json`, and `v1/model-fixtures.json`, together with the conversion
+`v1/models.json`, `v1/model-fixtures.json`, and `v1/tabulated-fixtures.json`,
+together with the conversion
 vector sets under `v1/vectors/`, are generated from authoritative built-in
 definitions, explicit synthetic custom-model fixtures, and validated Python
 runtime behavior. They are not maintained independently.
@@ -91,7 +92,8 @@ Run that verification directly with:
 uv run --locked pytest tests/test_c_conformance_consumer.py -v
 ```
 
-The C consumer intentionally uses a single bounded global-bisection inverse for
-all characteristic kinds rather than reproducing Python's curve-specific
-inversion algorithms. Passing the same behavioral vectors therefore tests the
-contract rather than implementation identity.
+The C consumer uses bounded global bisection for normalized characteristics.
+For [tabulated models](../docs/CONFORMANCE.md#tabulated-model-conformance)
+it searches the ordered rows directly and inverts the active interval.
+The table runner checks exact source rows, interpolation, local sensitivity
+and rejection of extrapolation in both directions.

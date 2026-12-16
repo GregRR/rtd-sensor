@@ -14,12 +14,16 @@ reconstructed without rerunning a fit.
 
 ## Supported model families in format version 1
 
-- characterized IEC 60751 PT-385 models;
-- custom Callendar–Van Dusen models;
-- global polynomial models; and
-- piecewise-polynomial models.
+- characterized IEC 60751 PT-385 models
+- custom Callendar–Van Dusen models
+- global polynomial models
+- piecewise-polynomial models
+- [tabulated models](tabulated.md#save-and-reload-a-table) with linear
+  interpolation **(target release 0.9.0 · unreleased)**
 
-Tabulated-model portability is not part of version 1.
+For a table, check that the receiving implementation supports the `tabulated`
+kind. Earlier version-1 readers reject it. The first and last rows determine
+the valid range, and the loader rejects duplicate or unordered rows.
 
 ## Serialize a model
 
@@ -94,6 +98,7 @@ and `portable/v1/model-definition.schema.json`.
 
 ## Related features
 
+- [Portable API reference](../../api/portable.md)
 - [Calibration fitting](calibration-fitting.md)
 - [Advanced cross-language use](../../advanced/cross-language-embedded.md)
 - [Conformance](../../advanced/conformance.md)

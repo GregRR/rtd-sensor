@@ -19,6 +19,7 @@ actually have instead of forcing every RTD into one mathematical form.
 - [Polynomial models](polynomial.md)
 - [Piecewise polynomial models](piecewise-polynomial.md)
 - [Tabulated models](tabulated.md)
+    - [Save and reload a table](tabulated.md#save-and-reload-a-table)
 - [Plan a calibration](calibration-fitting.md#plan-a-calibration)
 - [Calibration fitting](calibration-fitting.md)
 - [Portable model definitions](portable-definitions.md)

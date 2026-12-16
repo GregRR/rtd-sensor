@@ -13,7 +13,11 @@ The portable-model API was **introduced in rtd-sensor 0.6.0**.
 
 A public type alias covering the model families supported by portable format
 version 1: `IEC60751RTDModel`, `CallendarVanDusenRTDModel`,
-`PolynomialRTDModel`, and `PiecewisePolynomialRTDModel`.
+`PolynomialRTDModel`, `PiecewisePolynomialRTDModel`, and `TabulatedRTDModel`.
+
+**Target release 0.9.0 · Unreleased** adds `TabulatedRTDModel`. The
+[table round trip](../documentation/custom-models/tabulated.md#save-and-reload-a-table)
+shows how to include source notes explicitly.
 
 ## `model_to_portable_definition`
 
@@ -27,8 +31,9 @@ model_to_portable_definition(
 ) -> dict[str, object]
 ```
 
-Supports `IEC60751RTDModel`, `CallendarVanDusenRTDModel`,
-`PolynomialRTDModel`, and `PiecewisePolynomialRTDModel` in format version 1.
+For a table, `definition` contains `points` in source order and
+`interpolation_method="linear"`. Pass any `table_source` or `source_precision`
+notes you want to share in `metadata`.
 
 ## `model_from_portable_definition`
 

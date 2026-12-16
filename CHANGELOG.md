@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+* Extended portable format version 1 with `tabulated` models. Ordered source points and linear interpolation reproduce the table's conversion range and one-sided sensitivities.
+* Added binary64 conformance fixtures and vectors for tabulated models. The independent C11 consumer checks table validity, exact rows, interpolation, inverse conversion, range errors and both local sensitivities.
 * Added `rtd_sensor.experiment_design` for polynomial calibration planning. Reuse a frozen `PolynomialDesignRequest` to select a complete design, recommend one next observation or compare exact run budgets. Results retain the sensitivity-weighted I-optimal criterion, uncertainty diagnostics, search evidence and scientific assumptions.
 * Added `candidate_grid` for endpoint-inclusive candidate sets and specific `RTDExperimentDesignError` subclasses for exhaustive search limits and numerical infeasibility.
 

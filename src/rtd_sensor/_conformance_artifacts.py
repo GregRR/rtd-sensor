@@ -15,13 +15,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import tomllib
 from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from . import _conformance_fixtures, _curves, _definitions, _models
-from .models import PiecewisePolynomialRTDModel
+from .models import PiecewisePolynomialRTDModel, TabulatedRTDModel
 
 _FORMAT_VERSION = 1
 _CONTRACT_VERSION = 1
@@ -29,6 +30,15 @@ _DISTRIBUTION_NAME = "rtd-sensor"
 _CHARACTERISTICS_FILENAME = "characteristics.json"
 _MODELS_FILENAME = "models.json"
 _MODEL_FIXTURES_FILENAME = "model-fixtures.json"
+_TABULATED_FIXTURES_FILENAME = "tabulated-fixtures.json"
+_TABULATED_VECTOR_FILES = {
+    f"vectors/tabulated-{direction.replace('_', '-')}{suffix}.json": (
+        f"conversion.{direction}",
+        bool(suffix),
+    )
+    for direction in ("temperature_to_resistance", "resistance_to_temperature")
+    for suffix in ("", "-status")
+}
 _MANIFEST_FILENAME = "manifest.json"
 _CONTRACT_STATUS = "stable"
 _CUSTOM_TEMPERATURE_TO_RESISTANCE_FILENAME = (
@@ -221,6 +231,36 @@ def _fixture_document(
     fixture: _conformance_fixtures.ModelFixture,
 ) -> dict[str, object]:
     """Serialize one custom/calibrated model conformance fixture."""
+    if isinstance(fixture, _conformance_fixtures.TabulatedFixture):
+        document: dict[str, object] = {
+            "fixture_id": fixture.fixture_id,
+            "fixture_purpose": fixture.fixture_purpose,
+            "expected_status": fixture.expected_status,
+            "source_precision": fixture.source_precision,
+            "definition": {
+                "interpolation_method": "linear",
+                "points": [
+                    {"temperature_c": t, "resistance_ohms": r}
+                    for t, r in fixture.points
+                ],
+            },
+        }
+        if fixture.expected_status == "ok":
+            table = _conformance_fixtures.build_fixture_model(fixture)
+            document["sensitivity_checks"] = [
+                {
+                    "temperature_c": anchor.temperature_c,
+                    "ohms_per_celsius": table.resistance_sensitivity_ohms_per_celsius(
+                        anchor.temperature_c
+                    ),
+                    "celsius_per_ohm": table.temperature_sensitivity_celsius_per_ohm(
+                        anchor.temperature_c
+                    ),
+                }
+                for anchor in fixture.anchors
+            ]
+        return document
+
     common: dict[str, object] = {
         "fixture_id": fixture.fixture_id,
         "display_name": fixture.display_name,
@@ -339,11 +379,12 @@ def _fixture_successful_expected(
     value: float,
     *,
     binary32_absolute_tolerance: float | None = None,
+    exact: bool = False,
 ) -> dict[str, object]:
     """Return one successful custom-fixture result with justified profiles."""
     acceptance: dict[str, object] = {
         "binary64_reference": {
-            "absolute_tolerance": _BINARY64_ABSOLUTE_TOLERANCE,
+            "absolute_tolerance": 0.0 if exact else _BINARY64_ABSOLUTE_TOLERANCE,
         }
     }
     if binary32_absolute_tolerance is not None:
@@ -361,6 +402,9 @@ def _build_custom_conversion_vector_set(
     capability_id: str,
     *,
     rtd_sensor_version: str,
+    fixtures: Sequence[
+        _conformance_fixtures.ModelFixture
+    ] = _conformance_fixtures.MODEL_FIXTURES,
 ) -> dict[str, object]:
     """Build successful conversion vectors for valid custom-model fixtures."""
     if capability_id == "conversion.temperature_to_resistance":
@@ -375,7 +419,7 @@ def _build_custom_conversion_vector_set(
         raise ValueError(f"Unsupported conformance capability: {capability_id!r}")
 
     test_groups: list[dict[str, object]] = []
-    for fixture in _conformance_fixtures.MODEL_FIXTURES:
+    for fixture in fixtures:
         if fixture.expected_status != "ok":
             continue
         model = _conformance_fixtures.build_fixture_model(fixture)
@@ -394,17 +438,15 @@ def _build_custom_conversion_vector_set(
             resistance_ohms = model.celsius_to_resistance(anchor.temperature_c)
             token = _temperature_token(anchor.temperature_c)
             if capability_id == "conversion.temperature_to_resistance":
-                input_document = {"value": _json_number(anchor.temperature_c)}
-                expected = _fixture_successful_expected(
-                    resistance_ohms,
-                    binary32_absolute_tolerance=binary32_tolerance,
-                )
+                input_value, output_value = anchor.temperature_c, resistance_ohms
             else:
-                input_document = {"value": _json_number(resistance_ohms)}
-                expected = _fixture_successful_expected(
-                    anchor.temperature_c,
-                    binary32_absolute_tolerance=binary32_tolerance,
-                )
+                input_value, output_value = resistance_ohms, anchor.temperature_c
+            input_document = {"value": _json_number(input_value)}
+            expected = _fixture_successful_expected(
+                output_value,
+                binary32_absolute_tolerance=binary32_tolerance,
+                exact="source_point" in anchor.tags,
+            )
 
             tags = ["custom_fixture", "round_trip_anchor", *anchor.tags]
             if (
@@ -877,6 +919,9 @@ def _build_custom_status_vector_set(
     capability_id: str,
     *,
     rtd_sensor_version: str,
+    fixtures: Sequence[
+        _conformance_fixtures.ModelFixture
+    ] = _conformance_fixtures.MODEL_FIXTURES,
 ) -> dict[str, object]:
     """Build range and invalid-input status vectors for valid custom fixtures."""
     if capability_id == "conversion.temperature_to_resistance":
@@ -891,7 +936,7 @@ def _build_custom_status_vector_set(
         raise ValueError(f"Unsupported conformance capability: {capability_id!r}")
 
     test_groups: list[dict[str, object]] = []
-    for fixture in _conformance_fixtures.MODEL_FIXTURES:
+    for fixture in fixtures:
         if fixture.expected_status != "ok":
             continue
         model = _conformance_fixtures.build_fixture_model(fixture)
@@ -989,6 +1034,28 @@ def _build_custom_status_vector_set(
                 ),
             ]
 
+        if isinstance(model, TabulatedRTDModel):
+            # Even one binary64 step beyond a source endpoint is extrapolation.
+            if capability_id == "conversion.temperature_to_resistance":
+                lower, upper = model.minimum_temperature_c, model.maximum_temperature_c
+            else:
+                lower, upper = (
+                    model.points[0].resistance_ohms,
+                    model.points[-1].resistance_ohms,
+                )
+            for suffix, value, status in (
+                ("just_below", math.nextafter(lower, -math.inf), "out_of_range_low"),
+                ("just_above", math.nextafter(upper, math.inf), "out_of_range_high"),
+            ):
+                cases.append(
+                    _status_case(
+                        case_id=f"{prefix}.{suffix}",
+                        tags=("range_error", "outside_boundary", "binary64_neighbor"),
+                        input_document={"value": value},
+                        status=status,
+                    )
+                )
+
         for special in ("nan", "positive_infinity", "negative_infinity"):
             cases.append(
                 _status_case(
@@ -1062,6 +1129,32 @@ def _generated_payload_artifacts(
     """Return generated catalogs and vectors, excluding the release manifest."""
     producer_version = rtd_sensor_version
     return {
+        _TABULATED_FIXTURES_FILENAME: render_json(
+            {
+                "artifact_type": "tabulated_fixture_catalog",
+                "format_version": _FORMAT_VERSION,
+                "contract_version": _CONTRACT_VERSION,
+                "rtd_sensor_version": producer_version,
+                "fixtures": [
+                    _fixture_document(fixture)
+                    for fixture in _conformance_fixtures.TABULATED_FIXTURES
+                ],
+            }
+        ),
+        **{
+            filename: render_json(
+                (
+                    _build_custom_status_vector_set
+                    if status
+                    else _build_custom_conversion_vector_set
+                )(
+                    capability,
+                    rtd_sensor_version=producer_version,
+                    fixtures=_conformance_fixtures.TABULATED_FIXTURES,
+                )
+            )
+            for filename, (capability, status) in _TABULATED_VECTOR_FILES.items()
+        },
         _CHARACTERISTICS_FILENAME: render_json(
             build_characteristic_catalog(rtd_sensor_version=producer_version)
         ),
@@ -1122,6 +1215,8 @@ def _generated_payload_filenames() -> frozenset[str]:
             _CHARACTERISTICS_FILENAME,
             _MODELS_FILENAME,
             _MODEL_FIXTURES_FILENAME,
+            _TABULATED_FIXTURES_FILENAME,
+            *_TABULATED_VECTOR_FILES,
             _CUSTOM_TEMPERATURE_TO_RESISTANCE_FILENAME,
             _CUSTOM_RESISTANCE_TO_TEMPERATURE_FILENAME,
             _CUSTOM_TEMPERATURE_TO_RESISTANCE_STATUS_FILENAME,

@@ -160,7 +160,12 @@ def test_characterized_r0_fixture_claim_can_use_binary32_profile() -> None:
     Draft202012Validator(schema).validate(claim)
 
 
-def test_noncharacterized_fixture_claim_cannot_use_binary32_profile() -> None:
+@pytest.mark.parametrize(
+    "fixture_id", ["custom_cvd_two_sided", "tabulated_uneven", "tabulated_two_points"]
+)
+def test_noncharacterized_fixture_claim_cannot_use_binary32_profile(
+    fixture_id: str,
+) -> None:
     schema = _load_json(_SCHEMA_DIR / "conformance-claim.schema.json")
     claim = {
         "artifact_type": "conformance_claim",
@@ -169,7 +174,7 @@ def test_noncharacterized_fixture_claim_cannot_use_binary32_profile() -> None:
         "claims": [
             {
                 "capability_id": "conversion.temperature_to_resistance",
-                "fixture_ids": ["custom_cvd_two_sided"],
+                "fixture_ids": [fixture_id],
                 "acceptance_profile": "binary32_compatible",
             }
         ],

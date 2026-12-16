@@ -1,0 +1,229 @@
+{
+  "artifact_type": "vector_set",
+  "capability_id": "conversion.temperature_to_resistance",
+  "contract_version": 1,
+  "format_version": 1,
+  "input_unit": "degree_celsius",
+  "output_unit": "ohm",
+  "rtd_sensor_version": "0.8.0",
+  "test_groups": [
+    {
+      "cases": [
+        {
+          "case_id": "tabulated_uneven.temperature_to_resistance.neg40c",
+          "expected": {
+            "acceptance": {
+              "binary64_reference": {
+                "absolute_tolerance": 0.0
+              }
+            },
+            "status": "ok",
+            "value": 83.7
+          },
+          "input": {
+            "value": -40.0
+          },
+          "tags": [
+            "custom_fixture",
+            "round_trip_anchor",
+            "source_point",
+            "minimum_boundary"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.temperature_to_resistance.neg20c",
+          "expected": {
+            "acceptance": {
+              "binary64_reference": {
+                "absolute_tolerance": 1e-09
+              }
+            },
+            "status": "ok",
+            "value": 91.85
+          },
+          "input": {
+            "value": -20.0
+          },
+          "tags": [
+            "custom_fixture",
+            "round_trip_anchor",
+            "interpolation"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.temperature_to_resistance.0c",
+          "expected": {
+            "acceptance": {
+              "binary64_reference": {
+                "absolute_tolerance": 0.0
+              }
+            },
+            "status": "ok",
+            "value": 100.0
+          },
+          "input": {
+            "value": 0.0
+          },
+          "tags": [
+            "custom_fixture",
+            "round_trip_anchor",
+            "source_point",
+            "interior_knot"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.temperature_to_resistance.15c",
+          "expected": {
+            "acceptance": {
+              "binary64_reference": {
+                "absolute_tolerance": 1e-09
+              }
+            },
+            "status": "ok",
+            "value": 105.95
+          },
+          "input": {
+            "value": 15.0
+          },
+          "tags": [
+            "custom_fixture",
+            "round_trip_anchor",
+            "interpolation"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.temperature_to_resistance.30c",
+          "expected": {
+            "acceptance": {
+              "binary64_reference": {
+                "absolute_tolerance": 0.0
+              }
+            },
+            "status": "ok",
+            "value": 111.9
+          },
+          "input": {
+            "value": 30.0
+          },
+          "tags": [
+            "custom_fixture",
+            "round_trip_anchor",
+            "source_point",
+            "interior_knot"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.temperature_to_resistance.70c",
+          "expected": {
+            "acceptance": {
+              "binary64_reference": {
+                "absolute_tolerance": 1e-09
+              }
+            },
+            "status": "ok",
+            "value": 126.60000000000001
+          },
+          "input": {
+            "value": 70.0
+          },
+          "tags": [
+            "custom_fixture",
+            "round_trip_anchor",
+            "interpolation"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.temperature_to_resistance.110c",
+          "expected": {
+            "acceptance": {
+              "binary64_reference": {
+                "absolute_tolerance": 0.0
+              }
+            },
+            "status": "ok",
+            "value": 141.3
+          },
+          "input": {
+            "value": 110.0
+          },
+          "tags": [
+            "custom_fixture",
+            "round_trip_anchor",
+            "source_point",
+            "maximum_boundary"
+          ]
+        }
+      ],
+      "fixture_id": "tabulated_uneven",
+      "group_id": "tabulated_uneven.temperature_to_resistance"
+    },
+    {
+      "cases": [
+        {
+          "case_id": "tabulated_two_points.temperature_to_resistance.0c",
+          "expected": {
+            "acceptance": {
+              "binary64_reference": {
+                "absolute_tolerance": 0.0
+              }
+            },
+            "status": "ok",
+            "value": 0.1
+          },
+          "input": {
+            "value": 0.0
+          },
+          "tags": [
+            "custom_fixture",
+            "round_trip_anchor",
+            "source_point",
+            "minimum_boundary"
+          ]
+        },
+        {
+          "case_id": "tabulated_two_points.temperature_to_resistance.12p5c",
+          "expected": {
+            "acceptance": {
+              "binary64_reference": {
+                "absolute_tolerance": 1e-09
+              }
+            },
+            "status": "ok",
+            "value": 15.9
+          },
+          "input": {
+            "value": 12.5
+          },
+          "tags": [
+            "custom_fixture",
+            "round_trip_anchor",
+            "interpolation"
+          ]
+        },
+        {
+          "case_id": "tabulated_two_points.temperature_to_resistance.25c",
+          "expected": {
+            "acceptance": {
+              "binary64_reference": {
+                "absolute_tolerance": 0.0
+              }
+            },
+            "status": "ok",
+            "value": 31.7
+          },
+          "input": {
+            "value": 25.0
+          },
+          "tags": [
+            "custom_fixture",
+            "round_trip_anchor",
+            "source_point",
+            "maximum_boundary"
+          ]
+        }
+      ],
+      "fixture_id": "tabulated_two_points",
+      "group_id": "tabulated_two_points.temperature_to_resistance"
+    }
+  ]
+}

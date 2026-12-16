@@ -1,0 +1,226 @@
+{
+  "artifact_type": "tabulated_fixture_catalog",
+  "contract_version": 1,
+  "fixtures": [
+    {
+      "definition": {
+        "interpolation_method": "linear",
+        "points": [
+          {
+            "resistance_ohms": 83.7,
+            "temperature_c": -40.0
+          },
+          {
+            "resistance_ohms": 100.0,
+            "temperature_c": 0.0
+          },
+          {
+            "resistance_ohms": 111.9,
+            "temperature_c": 30.0
+          },
+          {
+            "resistance_ohms": 141.3,
+            "temperature_c": 110.0
+          }
+        ]
+      },
+      "expected_status": "ok",
+      "fixture_id": "tabulated_uneven",
+      "fixture_purpose": "Unequal interval widths and changing slopes across two interior knots.",
+      "sensitivity_checks": [
+        {
+          "celsius_per_ohm": 2.45398773006135,
+          "ohms_per_celsius": 0.4074999999999999,
+          "temperature_c": -40.0
+        },
+        {
+          "celsius_per_ohm": 2.45398773006135,
+          "ohms_per_celsius": 0.4074999999999999,
+          "temperature_c": -20.0
+        },
+        {
+          "celsius_per_ohm": 2.5210084033613436,
+          "ohms_per_celsius": 0.39666666666666683,
+          "temperature_c": 0.0
+        },
+        {
+          "celsius_per_ohm": 2.5210084033613436,
+          "ohms_per_celsius": 0.39666666666666683,
+          "temperature_c": 15.0
+        },
+        {
+          "celsius_per_ohm": 2.721088435374149,
+          "ohms_per_celsius": 0.36750000000000005,
+          "temperature_c": 30.0
+        },
+        {
+          "celsius_per_ohm": 2.721088435374149,
+          "ohms_per_celsius": 0.36750000000000005,
+          "temperature_c": 70.0
+        },
+        {
+          "celsius_per_ohm": 2.721088435374149,
+          "ohms_per_celsius": 0.36750000000000005,
+          "temperature_c": 110.0
+        }
+      ],
+      "source_precision": "1 °C, 0.1 Ω"
+    },
+    {
+      "definition": {
+        "interpolation_method": "linear",
+        "points": [
+          {
+            "resistance_ohms": 0.1,
+            "temperature_c": 0.0
+          },
+          {
+            "resistance_ohms": 31.7,
+            "temperature_c": 25.0
+          }
+        ]
+      },
+      "expected_status": "ok",
+      "fixture_id": "tabulated_two_points",
+      "fixture_purpose": "Recomputing the final row from the slope loses one binary64 step.",
+      "sensitivity_checks": [
+        {
+          "celsius_per_ohm": 0.7911392405063291,
+          "ohms_per_celsius": 1.264,
+          "temperature_c": 0.0
+        },
+        {
+          "celsius_per_ohm": 0.7911392405063291,
+          "ohms_per_celsius": 1.264,
+          "temperature_c": 12.5
+        },
+        {
+          "celsius_per_ohm": 0.7911392405063291,
+          "ohms_per_celsius": 1.264,
+          "temperature_c": 25.0
+        }
+      ],
+      "source_precision": "1 °C, 0.1 Ω"
+    },
+    {
+      "definition": {
+        "interpolation_method": "linear",
+        "points": [
+          {
+            "resistance_ohms": 100.0,
+            "temperature_c": 0.0
+          }
+        ]
+      },
+      "expected_status": "invalid_model",
+      "fixture_id": "tabulated_single_row",
+      "fixture_purpose": "Reject a table with no interval.",
+      "source_precision": "1 °C, 0.1 Ω"
+    },
+    {
+      "definition": {
+        "interpolation_method": "linear",
+        "points": [
+          {
+            "resistance_ohms": 100.0,
+            "temperature_c": 0.0
+          },
+          {
+            "resistance_ohms": 101.0,
+            "temperature_c": 0.0
+          }
+        ]
+      },
+      "expected_status": "invalid_model",
+      "fixture_id": "tabulated_duplicate_temperature",
+      "fixture_purpose": "Reject a vertical interval.",
+      "source_precision": "1 °C, 0.1 Ω"
+    },
+    {
+      "definition": {
+        "interpolation_method": "linear",
+        "points": [
+          {
+            "resistance_ohms": 100.0,
+            "temperature_c": 0.0
+          },
+          {
+            "resistance_ohms": 110.0,
+            "temperature_c": 20.0
+          },
+          {
+            "resistance_ohms": 105.0,
+            "temperature_c": 10.0
+          }
+        ]
+      },
+      "expected_status": "invalid_model",
+      "fixture_id": "tabulated_unsorted",
+      "fixture_purpose": "Reject reversed source rows without sorting them.",
+      "source_precision": "1 °C, 0.1 Ω"
+    },
+    {
+      "definition": {
+        "interpolation_method": "linear",
+        "points": [
+          {
+            "resistance_ohms": 100.0,
+            "temperature_c": 0.0
+          },
+          {
+            "resistance_ohms": 100.0,
+            "temperature_c": 10.0
+          }
+        ]
+      },
+      "expected_status": "invalid_model",
+      "fixture_id": "tabulated_plateau",
+      "fixture_purpose": "Reject a non-unique inverse.",
+      "source_precision": "1 °C, 0.1 Ω"
+    },
+    {
+      "definition": {
+        "interpolation_method": "linear",
+        "points": [
+          {
+            "resistance_ohms": 100.0,
+            "temperature_c": 0.0
+          },
+          {
+            "resistance_ohms": 105.0,
+            "temperature_c": 10.0
+          },
+          {
+            "resistance_ohms": 104.0,
+            "temperature_c": 20.0
+          }
+        ]
+      },
+      "expected_status": "invalid_model",
+      "fixture_id": "tabulated_decreasing",
+      "fixture_purpose": "Reject a decreasing final interval.",
+      "source_precision": "1 °C, 0.1 Ω"
+    },
+    {
+      "definition": {
+        "interpolation_method": "linear",
+        "points": [
+          {
+            "resistance_ohms": 0.0,
+            "temperature_c": 0.0
+          },
+          {
+            "resistance_ohms": 5.0,
+            "temperature_c": 10.0
+          }
+        ]
+      },
+      "expected_status": "invalid_model",
+      "fixture_id": "tabulated_nonpositive",
+      "fixture_purpose": "Reject a zero source resistance.",
+      "source_precision": "1 °C, 0.1 Ω"
+    }
+  ],
+  "format_version": 1,
+  "rtd_sensor_version": "0.8.0"
+}

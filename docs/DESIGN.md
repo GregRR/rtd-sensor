@@ -2407,11 +2407,9 @@ fixed:
   reported explicitly rather than misinterpreted as a known kind;
 * model-kind identifiers and parameter names reuse established project meanings
   wherever the same scientific concept already exists;
-* version 1 covers the four model-definition families already exercised by the
-  custom conformance vocabulary: characterized standard-characteristic models,
-  custom Callendar-Van Dusen models, polynomial models, and piecewise-polynomial
-  models; portable tabulated definitions remain a compatible future extension and
-  are not required to release 0.6.0;
+* version 1 covers characterized standard-characteristic models, custom
+  Callendar-Van Dusen models, polynomial models, piecewise-polynomial models,
+  and (on the 0.9.0 development branch) tabulated models;
 * the definition contains every numerical value needed to reconstruct the model,
   including its valid range and any authorized piecewise continuity adjustments;
 * a portable artifact cannot encode the conformance-only concept of an intentionally
@@ -2447,6 +2445,17 @@ For piecewise models, version 1 serializes the source segments and the authorize
 deterministic derived values of the existing piecewise model semantics rather than
 a second serialized source of numerical truth. Reconstruction must rederive the
 same offsets and conversion behavior from the preserved source definition.
+
+The `tabulated` kind preserves the ordered `points` and requires
+`interpolation_method` to be `linear`. Source rows determine both bounds and
+all interval slopes. Storing derived bounds or slopes separately would allow
+two conflicting definitions of the same curve. Reconstruction validates the
+rows in source order after conversion to binary64, since distinct input
+numbers can round to the same value. The existing table model supplies the
+inverse, knot sensitivities and range checks. This extends the set of kinds
+without changing any existing definition or the conformance contract.
+As with `coefficient_source`, callers explicitly select any `table_source`
+and `source_precision` notes to include in non-behavioral `metadata`.
 
 Richer calibration provenance may later standardize fields such as certificate
 identifier, calibration date and laboratory, reference standard, fitting method,
@@ -2615,12 +2624,22 @@ and engineering margin are recorded in
 remains fixture-scoped for characterized-R0 test subjects; this work does not
 turn portable model definitions into conformance identities.
 
-That claim must not be generalized automatically to arbitrary custom model families. Each family should gain a constrained-precision profile only after its own numerical behavior is independently characterized:
+The [tabulated binary64 fixtures](CONFORMANCE.md#tabulated-model-conformance)
+exercise two-point and nonuniform tables, invalid source order and values,
+both conversion directions and one-sided local sensitivities. They have a
+separate catalog so existing consumers can parse the original fixture set
+unchanged. The interpolation tolerance applies between source rows. At a
+source row the stored value is authoritative, and recomputing a final row
+from the interval slope can change the accepted range by one binary64 step.
+The fixtures therefore require exact source values and probe the nearest
+outside inputs. Source precision is descriptive evidence only.
+
+Each family should gain a constrained-precision profile only after its own numerical behavior is independently characterized:
 
 - **custom CVD:** include two-sided, positive-only, and negative-only ranges, unusual but valid ratio-crossing cases, boundaries, inverse conditioning, representative coefficient ranges, and invalid or non-monotonic definitions;
 - **single polynomial:** study coefficient scaling, conditioning, representative supported models, and defensible limits rather than making a blanket claim over arbitrary polynomials;
 - **piecewise polynomial:** additionally exercise exact join routing, continuity adjustments, segment-local origins, endpoint rounding, and the distinction between source and derived coefficients; and
-- **tabulated models:** define conformance for exact source points, interpolation and inverse interpolation, first and last intervals, local sensitivity, source precision, endpoints, just-outside range rejection, and monotonicity validation.
+- **tabulated models:** before adding binary32, study rounding of source coordinates, collapse of close rows, slope and inverse conditioning, and changes to endpoint classification. The binary64 checks alone cannot establish a binary32 profile.
 
 The existing C11 consumer remains an independent conformance implementation. It proves that the public contract is sufficient for a non-Python implementation, but it is not automatically the production runtime API for firmware or other constrained systems.
 

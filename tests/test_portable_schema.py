@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,8 @@ from rtd_sensor.models import (
     PiecewisePolynomialRTDModel,
     PiecewisePolynomialSegment,
     PolynomialRTDModel,
+    TabulatedRTDModel,
+    TabulatedRTDPoint,
 )
 
 _SCHEMA_PATH = (
@@ -38,6 +41,15 @@ def _schema() -> dict[str, Any]:
 
 def _validator() -> Draft202012Validator:
     return Draft202012Validator(_schema())
+
+
+def _table() -> TabulatedRTDModel:
+    return TabulatedRTDModel(
+        points=(
+            TabulatedRTDPoint(temperature_c=0.0, resistance_ohms=100.0),
+            TabulatedRTDPoint(temperature_c=100.0, resistance_ohms=138.5055),
+        )
+    )
 
 
 def _models() -> tuple[portable.PortableRTDModel, ...]:
@@ -77,6 +89,7 @@ def _models() -> tuple[portable.PortableRTDModel, ...]:
                 ),
             ),
         ),
+        _table(),
     )
 
 
@@ -108,6 +121,70 @@ def test_serialized_portable_models_validate_against_schema(
     )
 
     _validator().validate(artifact)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"interpolation_method": "cubic"},
+        {"extrapolate": True},
+        {"maximum_temperature_c": 120},
+        {"points": "0,100"},
+        {"points": {}},
+        {"points": []},
+        {"points": [{"temperature_c": 0, "resistance_ohms": 100}]},
+    ],
+)
+def test_tabulated_definition_rejects_unsupported_behavior_and_bad_arrays(
+    change: dict[str, object],
+) -> None:
+    artifact: dict[str, Any] = portable.model_to_portable_definition(_table())
+    artifact["definition"].update(change)
+    _assert_rejected_by_schema_and_loader(artifact)
+
+
+@pytest.mark.parametrize("field", ["interpolation_method", "points"])
+def test_tabulated_definition_requires_both_fields(field: str) -> None:
+    artifact: dict[str, Any] = portable.model_to_portable_definition(_table())
+    del artifact["definition"][field]
+    _assert_rejected_by_schema_and_loader(artifact)
+
+
+@pytest.mark.parametrize(
+    "point",
+    [
+        [100, 138],
+        {"temperature_c": 100},
+        {"resistance_ohms": 138},
+        {"temperature_c": 100, "resistance_ohms": 138, "slope": 0.38},
+        {"temperature_c": True, "resistance_ohms": 138},
+        {"temperature_c": 100, "resistance_ohms": False},
+        {"temperature_c": "100", "resistance_ohms": 138},
+        {"temperature_c": 100, "resistance_ohms": 0},
+    ],
+)
+def test_tabulated_definition_requires_closed_numeric_rows(point: object) -> None:
+    artifact: dict[str, Any] = portable.model_to_portable_definition(_table())
+    artifact["definition"]["points"][1] = point
+    _assert_rejected_by_schema_and_loader(artifact)
+
+
+def _assert_rejected_by_schema_and_loader(artifact: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        _validator().validate(artifact)
+    with pytest.raises(InvalidPortableModelDefinitionError):
+        portable.model_from_portable_definition(artifact)
+
+
+@pytest.mark.parametrize("field", ["temperature_c", "resistance_ohms"])
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, 10**400])
+def test_loader_requires_finite_binary64_table_coordinates(
+    field: str, value: float
+) -> None:
+    artifact: dict[str, Any] = portable.model_to_portable_definition(_table())
+    artifact["definition"]["points"][1][field] = value
+    with pytest.raises(InvalidPortableModelDefinitionError, match=field):
+        portable.model_from_portable_definition(artifact)
 
 
 def test_schema_rejects_conformance_fixture_semantics() -> None:

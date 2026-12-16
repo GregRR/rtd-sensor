@@ -86,6 +86,7 @@ conformance/
     ├── characteristics.json
     ├── models.json
     ├── model-fixtures.json
+    ├── tabulated-fixtures.json
     ├── examples/
     │   └── example-conformance-claim.json
     ├── schemas/
@@ -94,6 +95,7 @@ conformance/
     │   ├── conformance-manifest.schema.json
     │   ├── model-catalog.schema.json
     │   ├── model-fixture-catalog.schema.json
+    │   ├── tabulated-fixture-catalog.schema.json
     │   └── vector-set.schema.json
     └── vectors/
         ├── builtin-temperature-to-resistance.json
@@ -103,7 +105,11 @@ conformance/
         ├── custom-temperature-to-resistance.json
         ├── custom-resistance-to-temperature.json
         ├── custom-temperature-to-resistance-status.json
-        └── custom-resistance-to-temperature-status.json
+        ├── custom-resistance-to-temperature-status.json
+        ├── tabulated-temperature-to-resistance.json
+        ├── tabulated-resistance-to-temperature.json
+        ├── tabulated-temperature-to-resistance-status.json
+        └── tabulated-resistance-to-temperature-status.json
 ```
 
 The JSON artifacts are test and interchange data. Their use does not imply that
@@ -499,7 +505,9 @@ The successful characterized-reference-resistance fixture vectors described
 below also publish both profiles. Other custom fixture families remain
 `binary64_reference` only until their numerical behavior is separately studied.
 
-The `binary64_reference` tolerance is `1e-9` in the vector set's output unit.
+The `binary64_reference` conversion tolerance is `1e-9` in the vector set's
+output unit, except at [tabulated source points](#tabulated-model-conformance)
+where the published absolute tolerance is zero.
 The `binary32_compatible` tolerances are `0.002 Ω` for
 temperature-to-resistance conversion and `0.001 °C` for
 resistance-to-temperature conversion. These are interoperability allowances for
@@ -549,16 +557,16 @@ The repository includes an independent C11 conformance consumer under
 conformance catalogs and vectors and does not import or link against
 `rtd_sensor`.
 
-The consumer supports the three characteristic representations currently used
-by built-in and custom fixtures and verifies both conversion directions plus the
+The consumer supports three normalized characteristic representations and
+direct tables in ohms. It verifies both conversion directions plus the
 published range and invalid-input statuses. It also constructs every published
 custom/calibrated fixture and independently verifies each fixture's expected
 `ok` or `invalid_model` definition status. For piecewise fixtures, it consumes
 the published derived continuity adjustments and independently verifies their
 bounds, closed joins, and reference-temperature anchoring; it does not re-derive
-those adjustments from the source coefficients. Its inverse implementation uses
-bounded global bisection for every characteristic rather than reproducing the
-Python implementation's curve-specific inversion strategies.
+those adjustments from the source coefficients. It uses bounded global
+bisection for normalized characteristics and direct interval inversion for
+tables.
 
 The C11 consumer is a verification implementation, not a required runtime
 architecture for downstream systems. A separate single-precision build verifies
@@ -659,6 +667,42 @@ fixture subset against `binary32_compatible` acceptance and status vectors. The
 consumer's polynomial-shape validation is deliberately limited to the published
 fixture claim rather than presented as a general replacement for the Python
 package's analytical arbitrary-polynomial validator.
+
+## Tabulated model conformance
+
+**Target release 0.9.0 · Unreleased**
+
+The separate [tabulated fixture catalog](../conformance/v1/tabulated-fixtures.json)
+adds table subjects to the two existing `conversion` capabilities. Consumers
+can continue reading the original four-kind catalog without adding a table
+parser. The new subjects use `fixture_ids` and `binary64_reference` only.
+No table has a built-in model ID or a binary32 acceptance profile.
+
+For each fixture, check `expected_status` before conversion. A valid `definition`
+uses the [portable table fields](../portable/README.md#tabulated-models).
+At least two finite rows are required. Both coordinates must increase strictly
+in source order, all resistances must be positive, and each interval must have
+a finite positive slope. Reject invalid definitions without sorting, merging
+or repairing rows. The catalog schema permits deliberately invalid cases.
+`source_precision` describes the synthetic source resolution. Never round
+intermediate results or adjust acceptance limits using this note.
+
+For each claimed direction, run the corresponding `tabulated-*.json` success
+and status files in `vectors/`. Return the stored coordinate at every
+`source_point`, including the last row. A zero absolute tolerance checks
+equality of the decoded numerical values. Between rows use linear interpolation
+or its inverse. Both ranges are closed. Status vectors include the ordinary
+outside offsets and the immediate outward binary64 neighbors of both bounds.
+Check domain membership before applying any numerical tolerance.
+
+The supplemental `sensitivity_checks` exercise local derivatives at the same
+temperatures as the forward cases. For adjacent rows compute
+`s = (R1 - R0) / (T1 - T0)`. Compare `dR/dT` with `ohms_per_celsius` and
+`dT/dR` with `celsius_per_ohm` using finite results and an absolute tolerance
+of `1e-9` in each field's unit. Use the right interval at interior knots and
+the last interval at the final point. These checks use `s` and `1/s` at the
+same input temperature. They carry no separate capability claim and impose
+no derivative API requirement on conversion-only consumers.
 
 ## Conformance claims
 

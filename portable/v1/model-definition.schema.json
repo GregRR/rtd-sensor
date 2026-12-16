@@ -21,7 +21,8 @@
         "characteristic_model",
         "callendar_van_dusen",
         "polynomial",
-        "piecewise_polynomial"
+        "piecewise_polynomial",
+        "tabulated"
       ]
     },
     "definition": {
@@ -92,6 +93,22 @@
         "properties": {
           "definition": {
             "$ref": "#/$defs/piecewise_polynomial_definition"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "model_kind": {
+            "const": "tabulated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "definition": {
+            "$ref": "#/$defs/tabulated_definition"
           }
         }
       }
@@ -253,6 +270,43 @@
         "maximum_continuity_adjustment_ratio": {
           "type": "number",
           "minimum": 0
+        }
+      }
+    },
+    "tabulated_point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "temperature_c",
+        "resistance_ohms"
+      ],
+      "properties": {
+        "temperature_c": {
+          "type": "number"
+        },
+        "resistance_ohms": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "tabulated_definition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interpolation_method",
+        "points"
+      ],
+      "properties": {
+        "interpolation_method": {
+          "const": "linear"
+        },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/tabulated_point"
+          }
         }
       }
     }

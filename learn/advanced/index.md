@@ -11,6 +11,7 @@ reproduce or verify `rtd-sensor` behavior outside the Python package.
 
 - [Understanding conformance](conformance.md)
 - [Conformance artifacts](conformance-artifacts.md)
+    - [Tabulated model checks](conformance-artifacts.md#tabulated-model-checks)
 - [Numerical acceptance](numerical-acceptance.md)
 - [Binary32 compatibility](binary32.md)
 - [Independent C11 verification](c11.md)

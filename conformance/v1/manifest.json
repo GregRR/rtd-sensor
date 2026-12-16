@@ -49,9 +49,19 @@
       "size_bytes": 9559
     },
     {
+      "path": "schemas/tabulated-fixture-catalog.schema.json",
+      "sha256": "868833dc1e0ecc03c4fdb52c218bf2a61ecae804048897614cea617eb14e02ac",
+      "size_bytes": 2890
+    },
+    {
       "path": "schemas/vector-set.schema.json",
       "sha256": "1a57addf9480c581d1160636ef65fcef5a0bc5e678d0dd62750a9b66898f0afb",
       "size_bytes": 4985
+    },
+    {
+      "path": "tabulated-fixtures.json",
+      "sha256": "3297680603228bb7a536fddf2ef282acd68e985139b9aa4a96e301e1b47852bc",
+      "size_bytes": 6031
     },
     {
       "path": "vectors/builtin-resistance-to-temperature-status.json",
@@ -92,6 +102,26 @@
       "path": "vectors/custom-temperature-to-resistance.json",
       "sha256": "af0bc3eebdc9caabd3234cd31acbda7e6ce30a129ccf641b57605bc87e29ad8f",
       "size_bytes": 30985
+    },
+    {
+      "path": "vectors/tabulated-resistance-to-temperature-status.json",
+      "sha256": "4a3f5aae37836226cdd55989341d375310da343675115be6842ef95d74886bff",
+      "size_bytes": 7040
+    },
+    {
+      "path": "vectors/tabulated-resistance-to-temperature.json",
+      "sha256": "0780668f948a27f4715356238f32ac36d0a4cc7016e4d8a26d943f679868ac7e",
+      "size_bytes": 5824
+    },
+    {
+      "path": "vectors/tabulated-temperature-to-resistance-status.json",
+      "sha256": "81c40b6ae79fe0343a2c3557c1ee7e64b5c9001df9f91bb53637274024c918f8",
+      "size_bytes": 5630
+    },
+    {
+      "path": "vectors/tabulated-temperature-to-resistance.json",
+      "sha256": "404bf1d65b562a9bba95dd4c65dbd3d3bdea545893c7c153e9fe587f78ea47d8",
+      "size_bytes": 5824
     }
   ],
   "format_version": 1,

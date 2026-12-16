@@ -1,0 +1,265 @@
+{
+  "artifact_type": "vector_set",
+  "capability_id": "conversion.resistance_to_temperature",
+  "contract_version": 1,
+  "format_version": 1,
+  "input_unit": "ohm",
+  "output_unit": "degree_celsius",
+  "rtd_sensor_version": "0.8.0",
+  "test_groups": [
+    {
+      "cases": [
+        {
+          "case_id": "tabulated_uneven.resistance_to_temperature_status.below_minimum",
+          "expected": {
+            "status": "out_of_range_low"
+          },
+          "input": {
+            "value": 83.69
+          },
+          "tags": [
+            "range_error",
+            "outside_boundary",
+            "below_minimum"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.resistance_to_temperature_status.above_maximum",
+          "expected": {
+            "status": "out_of_range_high"
+          },
+          "input": {
+            "value": 141.31
+          },
+          "tags": [
+            "range_error",
+            "outside_boundary",
+            "above_maximum"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.resistance_to_temperature_status.zero_resistance",
+          "expected": {
+            "status": "invalid_input"
+          },
+          "input": {
+            "value": 0.0
+          },
+          "tags": [
+            "invalid_input",
+            "nonpositive_resistance"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.resistance_to_temperature_status.negative_resistance",
+          "expected": {
+            "status": "invalid_input"
+          },
+          "input": {
+            "value": -1.0
+          },
+          "tags": [
+            "invalid_input",
+            "nonpositive_resistance"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.resistance_to_temperature_status.just_below",
+          "expected": {
+            "status": "out_of_range_low"
+          },
+          "input": {
+            "value": 83.69999999999999
+          },
+          "tags": [
+            "range_error",
+            "outside_boundary",
+            "binary64_neighbor"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.resistance_to_temperature_status.just_above",
+          "expected": {
+            "status": "out_of_range_high"
+          },
+          "input": {
+            "value": 141.30000000000004
+          },
+          "tags": [
+            "range_error",
+            "outside_boundary",
+            "binary64_neighbor"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.resistance_to_temperature_status.nan",
+          "expected": {
+            "status": "invalid_input"
+          },
+          "input": {
+            "special": "nan"
+          },
+          "tags": [
+            "invalid_input",
+            "non_finite"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.resistance_to_temperature_status.positive_infinity",
+          "expected": {
+            "status": "invalid_input"
+          },
+          "input": {
+            "special": "positive_infinity"
+          },
+          "tags": [
+            "invalid_input",
+            "non_finite"
+          ]
+        },
+        {
+          "case_id": "tabulated_uneven.resistance_to_temperature_status.negative_infinity",
+          "expected": {
+            "status": "invalid_input"
+          },
+          "input": {
+            "special": "negative_infinity"
+          },
+          "tags": [
+            "invalid_input",
+            "non_finite"
+          ]
+        }
+      ],
+      "fixture_id": "tabulated_uneven",
+      "group_id": "tabulated_uneven.resistance_to_temperature_status"
+    },
+    {
+      "cases": [
+        {
+          "case_id": "tabulated_two_points.resistance_to_temperature_status.below_minimum",
+          "expected": {
+            "status": "out_of_range_low"
+          },
+          "input": {
+            "value": 0.09000000000000001
+          },
+          "tags": [
+            "range_error",
+            "outside_boundary",
+            "below_minimum"
+          ]
+        },
+        {
+          "case_id": "tabulated_two_points.resistance_to_temperature_status.above_maximum",
+          "expected": {
+            "status": "out_of_range_high"
+          },
+          "input": {
+            "value": 31.71
+          },
+          "tags": [
+            "range_error",
+            "outside_boundary",
+            "above_maximum"
+          ]
+        },
+        {
+          "case_id": "tabulated_two_points.resistance_to_temperature_status.zero_resistance",
+          "expected": {
+            "status": "invalid_input"
+          },
+          "input": {
+            "value": 0.0
+          },
+          "tags": [
+            "invalid_input",
+            "nonpositive_resistance"
+          ]
+        },
+        {
+          "case_id": "tabulated_two_points.resistance_to_temperature_status.negative_resistance",
+          "expected": {
+            "status": "invalid_input"
+          },
+          "input": {
+            "value": -1.0
+          },
+          "tags": [
+            "invalid_input",
+            "nonpositive_resistance"
+          ]
+        },
+        {
+          "case_id": "tabulated_two_points.resistance_to_temperature_status.just_below",
+          "expected": {
+            "status": "out_of_range_low"
+          },
+          "input": {
+            "value": 0.09999999999999999
+          },
+          "tags": [
+            "range_error",
+            "outside_boundary",
+            "binary64_neighbor"
+          ]
+        },
+        {
+          "case_id": "tabulated_two_points.resistance_to_temperature_status.just_above",
+          "expected": {
+            "status": "out_of_range_high"
+          },
+          "input": {
+            "value": 31.700000000000003
+          },
+          "tags": [
+            "range_error",
+            "outside_boundary",
+            "binary64_neighbor"
+          ]
+        },
+        {
+          "case_id": "tabulated_two_points.resistance_to_temperature_status.nan",
+          "expected": {
+            "status": "invalid_input"
+          },
+          "input": {
+            "special": "nan"
+          },
+          "tags": [
+            "invalid_input",
+            "non_finite"
+          ]
+        },
+        {
+          "case_id": "tabulated_two_points.resistance_to_temperature_status.positive_infinity",
+          "expected": {
+            "status": "invalid_input"
+          },
+          "input": {
+            "special": "positive_infinity"
+          },
+          "tags": [
+            "invalid_input",
+            "non_finite"
+          ]
+        },
+        {
+          "case_id": "tabulated_two_points.resistance_to_temperature_status.negative_infinity",
+          "expected": {
+            "status": "invalid_input"
+          },
+          "input": {
+            "special": "negative_infinity"
+          },
+          "tags": [
+            "invalid_input",
+            "non_finite"
+          ]
+        }
+      ],
+      "fixture_id": "tabulated_two_points",
+      "group_id": "tabulated_two_points.resistance_to_temperature_status"
+    }
+  ]
+}

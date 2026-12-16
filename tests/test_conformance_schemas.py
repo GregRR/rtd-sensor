@@ -18,6 +18,7 @@ _SCHEMA_NAMES = (
     "characteristic-catalog.schema.json",
     "model-catalog.schema.json",
     "model-fixture-catalog.schema.json",
+    "tabulated-fixture-catalog.schema.json",
     "vector-set.schema.json",
 )
 
@@ -27,6 +28,7 @@ _IDENTIFIER_SCHEMA_NAMES = (
     "conformance-claim.schema.json",
     "model-catalog.schema.json",
     "model-fixture-catalog.schema.json",
+    "tabulated-fixture-catalog.schema.json",
     "vector-set.schema.json",
 )
 
@@ -230,6 +232,14 @@ def _example_artifact_for_schema(schema_name: str) -> dict[str, Any]:
             return _model_catalog()
         case "model-fixture-catalog.schema.json":
             return _model_fixture_catalog()
+        case "tabulated-fixture-catalog.schema.json":
+            catalog = json.loads(
+                (_SCHEMA_DIR.parent / "tabulated-fixtures.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            assert isinstance(catalog, dict)
+            return catalog
         case "vector-set.schema.json":
             return _vector_set()
         case _:
@@ -607,3 +617,34 @@ def test_invalid_piecewise_fixture_rejects_derived_continuity_metadata() -> None
 
     with pytest.raises(ValidationError):
         _validator("model-fixture-catalog.schema.json").validate(catalog)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "method",
+        "extra",
+        "missing_slope",
+        "invalid_slope",
+        "spurious_checks",
+        "single_point",
+    ],
+)
+def test_table_fixture_schema_rejects_malformed_catalog(fault: str) -> None:
+    name = "tabulated-fixture-catalog.schema.json"
+    catalog = _example_artifact_for_schema(name)
+    table = catalog["fixtures"][0]
+    if fault == "method":
+        table["definition"]["interpolation_method"] = "cubic"
+    elif fault == "extra":
+        table["definition"]["points"][0]["slope"] = 3
+    elif fault == "missing_slope":
+        del table["sensitivity_checks"][0]["ohms_per_celsius"]
+    elif fault == "invalid_slope":
+        table["sensitivity_checks"][0]["celsius_per_ohm"] = 0
+    elif fault == "spurious_checks":
+        table["expected_status"] = "invalid_model"
+    else:
+        table["definition"]["points"] = table["definition"]["points"][:1]
+    with pytest.raises(ValidationError):
+        _validator(name).validate(catalog)

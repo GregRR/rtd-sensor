@@ -13,7 +13,7 @@ hardware configuration are not part of the numerical definition.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypeAlias
 
@@ -24,6 +24,8 @@ from .models import (
     PiecewisePolynomialRTDModel,
     PiecewisePolynomialSegment,
     PolynomialRTDModel,
+    TabulatedRTDModel,
+    TabulatedRTDPoint,
 )
 
 __all__ = [
@@ -43,6 +45,7 @@ PortableRTDModel: TypeAlias = (
     | CallendarVanDusenRTDModel
     | PolynomialRTDModel
     | PiecewisePolynomialRTDModel
+    | TabulatedRTDModel
 )
 
 
@@ -216,10 +219,25 @@ def _definition_from_model(model: PortableRTDModel) -> tuple[str, dict[str, obje
             },
         )
 
+    if isinstance(model, TabulatedRTDModel):
+        return (
+            "tabulated",
+            {
+                "interpolation_method": model.interpolation_method,
+                "points": [
+                    {
+                        "temperature_c": point.temperature_c,
+                        "resistance_ohms": point.resistance_ohms,
+                    }
+                    for point in model.points
+                ],
+            },
+        )
+
     raise TypeError(
         "Portable model definitions support IEC60751RTDModel, "
-        "CallendarVanDusenRTDModel, PolynomialRTDModel, and "
-        "PiecewisePolynomialRTDModel"
+        "CallendarVanDusenRTDModel, PolynomialRTDModel, "
+        "PiecewisePolynomialRTDModel, and TabulatedRTDModel"
     )
 
 
@@ -236,6 +254,8 @@ def _model_from_definition(
             return _polynomial_model_from_definition(definition)
         case "piecewise_polynomial":
             return _piecewise_model_from_definition(definition)
+        case "tabulated":
+            return _tabulated_model_from_definition(definition)
         case _:
             raise InvalidPortableModelDefinitionError(
                 f"Unsupported portable model_kind: {model_kind!r}"
@@ -336,36 +356,25 @@ def _piecewise_model_from_definition(
             f"Unsupported piecewise continuity_adjustment_kind: {continuity_kind!r}"
         )
 
-    raw_segments = definition["segments"]
-    if not isinstance(raw_segments, Sequence) or isinstance(
-        raw_segments, (str, bytes, bytearray)
-    ):
-        raise InvalidPortableModelDefinitionError("Piecewise segments must be an array")
-
-    segments: list[PiecewisePolynomialSegment] = []
-    for index, raw_segment in enumerate(raw_segments):
-        if not isinstance(raw_segment, Mapping):
-            raise InvalidPortableModelDefinitionError(
-                f"Piecewise segment {index} must be an object"
-            )
-        _require_exact_keys(
-            raw_segment,
-            required={
-                "minimum_temperature_c",
-                "maximum_temperature_c",
-                "coefficients",
-                "temperature_origin_c",
-            },
-            context=f"Piecewise segment {index}",
+    raw_segments = _object_array(
+        definition["segments"],
+        context="Piecewise segment",
+        required={
+            "minimum_temperature_c",
+            "maximum_temperature_c",
+            "coefficients",
+            "temperature_origin_c",
+        },
+    )
+    segments = tuple(
+        PiecewisePolynomialSegment(
+            minimum_temperature_c=_number(raw_segment, "minimum_temperature_c"),
+            maximum_temperature_c=_number(raw_segment, "maximum_temperature_c"),
+            coefficients=_number_sequence(raw_segment, "coefficients"),
+            temperature_origin_c=_number(raw_segment, "temperature_origin_c"),
         )
-        segments.append(
-            PiecewisePolynomialSegment(
-                minimum_temperature_c=_number(raw_segment, "minimum_temperature_c"),
-                maximum_temperature_c=_number(raw_segment, "maximum_temperature_c"),
-                coefficients=_number_sequence(raw_segment, "coefficients"),
-                temperature_origin_c=_number(raw_segment, "temperature_origin_c"),
-            )
-        )
+        for raw_segment in raw_segments
+    )
 
     return PiecewisePolynomialRTDModel(
         reference_resistance_ohms=_number(definition, "reference_resistance_ohms"),
@@ -375,6 +384,48 @@ def _piecewise_model_from_definition(
             definition, "maximum_continuity_adjustment_ratio"
         ),
     )
+
+
+def _tabulated_model_from_definition(
+    definition: Mapping[str, object],
+) -> TabulatedRTDModel:
+    _require_exact_keys(
+        definition,
+        required={"interpolation_method", "points"},
+        context="Tabulated definition",
+    )
+    method = definition["interpolation_method"]
+    if method != "linear":
+        raise InvalidPortableModelDefinitionError(
+            f"Unsupported tabulated interpolation_method: {method!r}"
+        )
+    raw_points = _object_array(
+        definition["points"],
+        context="Tabulated point",
+        required={"temperature_c", "resistance_ohms"},
+    )
+    return TabulatedRTDModel(
+        points=tuple(
+            TabulatedRTDPoint(
+                temperature_c=_number(point, "temperature_c"),
+                resistance_ohms=_number(point, "resistance_ohms"),
+            )
+            for point in raw_points
+        )
+    )
+
+
+def _object_array(
+    raw: object, *, context: str, required: set[str]
+) -> Iterator[Mapping[str, object]]:
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        raise InvalidPortableModelDefinitionError(f"{context}s must be an array")
+    for index, item in enumerate(raw):
+        label = f"{context} {index}"
+        if not isinstance(item, Mapping):
+            raise InvalidPortableModelDefinitionError(f"{label} must be an object")
+        _require_exact_keys(item, required=required, context=label)
+        yield item
 
 
 def _require_exact_keys(

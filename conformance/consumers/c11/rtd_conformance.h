@@ -76,6 +76,32 @@ typedef struct {
     double value;
 } rtd_conformance_result;
 
+typedef struct {
+    double temperature_c;
+    double resistance_ohms;
+} rtd_table_point;
+
+typedef struct {
+    const rtd_table_point *points;
+    size_t count;
+} rtd_table;
+
+typedef enum {
+    RTD_TABLE_FORWARD,
+    RTD_TABLE_INVERSE,
+    RTD_TABLE_DR_DT,
+    RTD_TABLE_DT_DR
+} rtd_table_operation;
+
+rtd_conformance_status rtd_validate_table(const rtd_table *table);
+
+/* Validate once before querying. The source rows must remain unchanged. */
+rtd_conformance_result rtd_table_evaluate(
+    const rtd_table *table,
+    rtd_table_operation operation,
+    double input
+);
+
 rtd_conformance_status rtd_validate_model(const rtd_model *model);
 
 rtd_conformance_result rtd_temperature_to_resistance(

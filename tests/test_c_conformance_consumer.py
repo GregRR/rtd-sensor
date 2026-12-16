@@ -309,8 +309,10 @@ def _case_source(
     group_identity_field: str,
     acceptance_profile: str,
     included_identities: frozenset[str] | None = None,
+    tabulated: bool = False,
+    sensitivity_cases: tuple[str, ...] = (),
 ) -> tuple[str, int]:
-    cases: list[str] = []
+    cases: list[str] = list(sensitivity_cases)
     endpoint_cases: list[str] = []
 
     for filename in vector_filenames:
@@ -366,8 +368,11 @@ def _case_source(
                     "},"
                 )
 
-            if acceptance_profile == "binary64_reference" and filename.endswith(
-                "-resistance-to-temperature.json"
+            # Tables already publish exact endpoints and their outward neighbors.
+            if (
+                not tabulated
+                and acceptance_profile == "binary64_reference"
+                and filename.endswith("-resistance-to-temperature.json")
             ):
                 for tag in ("minimum_boundary", "maximum_boundary"):
                     anchors = [c for c in group_cases if tag in c["tags"]]
@@ -596,13 +601,92 @@ def _custom_runner_source() -> tuple[str, int, int]:
         characteristics
     )
     model_source, model_indexes = _model_source(models, characteristic_indexes)
+    return _fixture_runner_source(
+        characteristic_source + "\n" + model_source, model_indexes, expectations
+    )
+
+
+def _table_runner_source() -> tuple[str, int, int]:
+    fixtures = _load_json(_CONFORMANCE_DIR / "tabulated-fixtures.json")["fixtures"]
+    declarations = []
+    models = []
+    indexes = {}
+    expectations = []
+    checks = []
+    for index, fixture in enumerate(fixtures):
+        fixture_id = fixture["fixture_id"]
+        definition = fixture["definition"]
+        assert definition["interpolation_method"] == "linear"
+        indexes[fixture_id] = index
+        expectations.append((fixture_id, fixture["expected_status"]))
+        points = definition["points"]
+        rows = ", ".join(
+            f"{{{_c_float(row['temperature_c'])}, {_c_float(row['resistance_ohms'])}}}"
+            for row in points
+        )
+        declarations.append(
+            f"static const rtd_table_point rows_{index}[] = {{{rows}}};"
+        )
+        models.append(f"    {{rows_{index}, {len(points)}}},")
+        for n, check in enumerate(fixture.get("sensitivity_checks", [])):
+            for field, operation in (
+                ("ohms_per_celsius", "RTD_TABLE_DR_DT"),
+                ("celsius_per_ohm", "RTD_TABLE_DT_DR"),
+            ):
+                checks.append(
+                    f'    {{"{fixture_id}.{field}.{n}", {operation}, {index}, '
+                    f"{_c_float(check['temperature_c'])}, RTD_CONFORMANCE_OK, "
+                    f"{_c_float(check[field])}, 1e-9, 1}},"
+                )
+    declarations.extend(["static const rtd_table models[] = {", *models, "};"])
+    return _fixture_runner_source(
+        "\n".join(declarations),
+        indexes,
+        expectations,
+        tabulated=True,
+        sensitivity_cases=tuple(checks),
+    )
+
+
+def _fixture_runner_source(
+    model_source: str,
+    model_indexes: dict[str, int],
+    expectations: list[tuple[str, str]],
+    *,
+    tabulated: bool = False,
+    sensitivity_cases: tuple[str, ...] = (),
+) -> tuple[str, int, int]:
     expectation_source = _fixture_expectation_source(expectations, model_indexes)
+    filenames: tuple[str, ...] = _CUSTOM_VECTOR_FILENAMES
+    if tabulated:
+        filenames = tuple(name.replace("custom-", "tabulated-") for name in filenames)
     case_source, case_count = _case_source(
         model_indexes,
-        vector_filenames=_CUSTOM_VECTOR_FILENAMES,
+        vector_filenames=filenames,
         group_identity_field="fixture_id",
         acceptance_profile="binary64_reference",
+        tabulated=tabulated,
+        sensitivity_cases=sensitivity_cases,
     )
+    if tabulated:
+        validate = "rtd_validate_table"
+        operations = """typedef rtd_table_operation conformance_operation;
+#define OP_TEMPERATURE_TO_RESISTANCE RTD_TABLE_FORWARD
+#define OP_RESISTANCE_TO_TEMPERATURE RTD_TABLE_INVERSE"""
+        evaluate = """const rtd_conformance_result actual = rtd_table_evaluate(
+            &models[test_case->model_index], test_case->operation, test_case->input
+        );"""
+    else:
+        validate = "rtd_validate_model"
+        operations = """typedef enum {
+    OP_TEMPERATURE_TO_RESISTANCE = 0,
+    OP_RESISTANCE_TO_TEMPERATURE
+} conformance_operation;"""
+        evaluate = """const rtd_model *model = &models[test_case->model_index];
+        const rtd_conformance_result actual =
+            test_case->operation == OP_TEMPERATURE_TO_RESISTANCE
+            ? rtd_temperature_to_resistance(model, test_case->input)
+            : rtd_resistance_to_temperature(model, test_case->input);"""
 
     source = f"""#include "rtd_conformance.h"
 
@@ -610,10 +694,7 @@ def _custom_runner_source() -> tuple[str, int, int]:
 #include <stddef.h>
 #include <stdio.h>
 
-typedef enum {{
-    OP_TEMPERATURE_TO_RESISTANCE = 0,
-    OP_RESISTANCE_TO_TEMPERATURE
-}} conformance_operation;
+{operations}
 
 typedef struct {{
     const char *case_id;
@@ -631,8 +712,6 @@ typedef struct {{
     size_t model_index;
     rtd_conformance_status expected_status;
 }} fixture_expectation;
-
-{characteristic_source}
 
 {model_source}
 
@@ -652,7 +731,7 @@ int main(void) {{
     ) {{
         const fixture_expectation *expectation = &fixture_expectations[index];
         const rtd_conformance_status actual =
-            rtd_validate_model(&models[expectation->model_index]);
+            {validate}(&models[expectation->model_index]);
         if (actual != expectation->expected_status) {{
             fprintf(
                 stderr,
@@ -668,14 +747,7 @@ int main(void) {{
 
     for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index += 1) {{
         const conformance_case *test_case = &cases[index];
-        const rtd_model *model = &models[test_case->model_index];
-        rtd_conformance_result actual;
-
-        if (test_case->operation == OP_TEMPERATURE_TO_RESISTANCE) {{
-            actual = rtd_temperature_to_resistance(model, test_case->input);
-        }} else {{
-            actual = rtd_resistance_to_temperature(model, test_case->input);
-        }}
+        {evaluate}
 
         if (actual.status != test_case->expected_status) {{
             fprintf(
@@ -922,6 +994,16 @@ def test_independent_c11_consumer_passes_published_custom_fixture_layer(
     binary64_compiler: list[str],
 ) -> None:
     runner_source, fixture_count, case_count = _custom_runner_source()
+    output = _run_binary64_consumer(tmp_path, binary64_compiler, runner_source)
+    assert output.startswith(
+        f"validated {fixture_count} fixtures; passed {case_count} cases"
+    )
+
+
+def test_independent_c11_consumer_passes_tabulated_fixtures(
+    tmp_path: Path, binary64_compiler: list[str]
+) -> None:
+    runner_source, fixture_count, case_count = _table_runner_source()
     output = _run_binary64_consumer(tmp_path, binary64_compiler, runner_source)
     assert output.startswith(
         f"validated {fixture_count} fixtures; passed {case_count} cases"

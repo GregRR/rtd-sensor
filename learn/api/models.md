@@ -123,6 +123,9 @@ TabulatedRTDModel(
 )
 ```
 
+See [Save and reload a table](../documentation/custom-models/tabulated.md#save-and-reload-a-table)
+for portable support planned for 0.9.0.
+
 All concrete model classes provide the four `RTDModel` numerical methods.
 
 See [Custom & calibrated models](../documentation/custom-models/index.md).

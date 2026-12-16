@@ -11,7 +11,10 @@ from typing import Any
 import pytest
 
 from rtd_sensor import fitting, portable
-from rtd_sensor.exceptions import InvalidPortableModelDefinitionError
+from rtd_sensor.exceptions import (
+    InvalidPortableModelDefinitionError,
+    RTDOutOfRangeError,
+)
 from rtd_sensor.models import (
     CallendarVanDusenRTDModel,
     IEC60751RTDModel,
@@ -227,16 +230,121 @@ def test_model_names_and_python_provenance_are_not_serialized_implicitly() -> No
     assert "Private calibration certificate" not in json.dumps(artifact)
 
 
-def test_unsupported_tabulated_model_is_rejected_by_serializer() -> None:
+def test_tabulated_artifact_separates_source_notes_and_snapshots_rows() -> None:
+    model = TabulatedRTDModel(
+        name="Private probe",
+        table_source="Example table",
+        source_precision="0.1 Ω",
+        points=(
+            TabulatedRTDPoint(temperature_c=0, resistance_ohms=100),
+            TabulatedRTDPoint(temperature_c=50, resistance_ohms=119.4),
+        ),
+    )
+    assert portable.model_to_portable_definition(model) == {
+        "artifact_type": "portable_model_definition",
+        "format_version": 1,
+        "model_kind": "tabulated",
+        "definition": {
+            "interpolation_method": "linear",
+            "points": [
+                {"temperature_c": 0, "resistance_ohms": 100},
+                {"temperature_c": 50, "resistance_ohms": 119.4},
+            ],
+        },
+    }
+    notes = {
+        "table_source": model.table_source,
+        "source_precision": model.source_precision,
+        "interpolation_method": "cubic",
+    }
+    artifact: dict[str, Any] = portable.model_to_portable_definition(
+        model, metadata=notes
+    )
+    loaded = portable.model_from_portable_definition(artifact)
+    artifact["definition"]["points"][1]["resistance_ohms"] = 999
+    assert loaded.metadata == notes
+    assert isinstance(loaded.model, TabulatedRTDModel)
+    assert loaded.model.table_source is None
+    assert loaded.model.source_precision is None
+    assert loaded.model.interpolation_method == "linear"
+    assert loaded.model.points == model.points
+    assert loaded.model.celsius_to_resistance(50) == 119.4
+
+
+def test_tabulated_round_trip_preserves_source_rows_and_local_behavior() -> None:
     model = TabulatedRTDModel(
         points=(
+            TabulatedRTDPoint(temperature_c=-16.0, resistance_ohms=92.0),
             TabulatedRTDPoint(temperature_c=0.0, resistance_ohms=100.0),
-            TabulatedRTDPoint(temperature_c=100.0, resistance_ohms=138.5),
+            TabulatedRTDPoint(temperature_c=25.0, resistance_ohms=106.25),
         )
     )
+    loaded = _round_trip(model).model
+    assert isinstance(loaded, TabulatedRTDModel)
+    assert loaded.points == model.points
+    assert loaded.interpolation_method == "linear"
+    assert (loaded.minimum_temperature_c, loaded.maximum_temperature_c) == (-16, 25)
+    # Dyadic values let us check both intervals and the one-sided knot exactly.
+    for temperature, resistance, slope in (
+        (-16, 92, 0.5),
+        (-8, 96, 0.5),
+        (0, 100, 0.25),
+        (12.5, 103.125, 0.25),
+        (25, 106.25, 0.25),
+    ):
+        assert loaded.celsius_to_resistance(temperature) == resistance
+        assert loaded.resistance_to_celsius(resistance) == temperature
+        assert loaded.resistance_sensitivity_ohms_per_celsius(temperature) == slope
+        assert loaded.temperature_sensitivity_celsius_per_ohm(temperature) == 1 / slope
 
+    for point, direction in (
+        (model.points[0], -math.inf),
+        (model.points[-1], math.inf),
+    ):
+        with pytest.raises(RTDOutOfRangeError):
+            loaded.celsius_to_resistance(math.nextafter(point.temperature_c, direction))
+        with pytest.raises(RTDOutOfRangeError):
+            loaded.resistance_to_celsius(
+                math.nextafter(point.resistance_ohms, direction)
+            )
+
+
+@pytest.mark.parametrize(
+    ("t0", "r0", "t1", "r1"),
+    [
+        (0, 100, 0, 101),
+        (1, 101, 0, 100),
+        (0, 100, 1, 100),
+        (0, 101, 1, 100),
+        (2**53, 100, 2**53 + 1, 101),  # distinct integers collapse in binary64
+        (0, 100, math.ulp(0.0), 101),  # infinite slope
+        (0, 1, 1e308, math.nextafter(1.0, math.inf)),  # slope rounds to zero
+    ],
+)
+def test_tabulated_loader_rejects_invalid_intervals(
+    t0: float, r0: float, t1: float, r1: float
+) -> None:
+    artifact = {
+        "artifact_type": "portable_model_definition",
+        "format_version": 1,
+        "model_kind": "tabulated",
+        "definition": {
+            "interpolation_method": "linear",
+            "points": [
+                {"temperature_c": t0, "resistance_ohms": r0},
+                {"temperature_c": t1, "resistance_ohms": r1},
+            ],
+        },
+    }
+    with pytest.raises(
+        InvalidPortableModelDefinitionError, match="scientifically invalid"
+    ):
+        portable.model_from_portable_definition(artifact)
+
+
+def test_unsupported_model_is_rejected_by_serializer() -> None:
     with pytest.raises(TypeError, match="Portable model definitions support"):
-        portable.model_to_portable_definition(model)  # type: ignore[arg-type]
+        portable.model_to_portable_definition(object())  # type: ignore[arg-type]
 
 
 def test_loader_rejects_non_mapping_input() -> None:
@@ -250,7 +358,7 @@ def test_loader_rejects_non_mapping_input() -> None:
         ("artifact_type", "model_fixture_catalog", "artifact_type"),
         ("format_version", 2, "format_version"),
         ("format_version", True, "must be an integer"),
-        ("model_kind", "tabulated", "model_kind"),
+        ("model_kind", "unknown", "model_kind"),
     ],
 )
 def test_loader_rejects_unsupported_top_level_semantics(

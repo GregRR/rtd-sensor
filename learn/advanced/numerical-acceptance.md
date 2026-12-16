@@ -36,6 +36,11 @@ See [Binary32 compatibility](binary32.md).
 
 ## Scientific precision is a different question
 
+In the [tabulated model checks](conformance-artifacts.md#tabulated-model-checks),
+the tolerance is zero at a source row because the answer is already in the
+table. An interpolated value may differ by up to `1e-9` Ω or °C depending
+on the output unit.
+
 Numerical agreement between two implementations does not make a sensor,
 coefficient source, or published table more accurate than its evidence. A
 computer may print many digits while the physical measurement or source table

@@ -372,7 +372,8 @@ Calibration record context can be retained separately with `fitting.CalibrationP
 versioned language-neutral definition that can be reconstructed without rerunning a
 fit. Version 1 supports characterized IEC 60751 PT-385 models, custom
 Callendar–Van Dusen models, global polynomial models, and piecewise-polynomial
-models. Tabulated-model portability remains future work.
+models. The development branch adds [tabulated models](learn/documentation/custom-models/tabulated.md#save-and-reload-a-table)
+for 0.9.0. Consumers must support the `tabulated` kind to load these tables.
 
 ```python
 from rtd_sensor import portable

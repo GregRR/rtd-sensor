@@ -42,9 +42,9 @@ Version 1 supports:
   resistance, reference temperature, coefficients, and validity range.
 - `piecewise_polynomial` — ordered source segments plus the explicitly
   authorized maximum continuity adjustment.
-
-Tabulated-model portability is intentionally outside version 1 and is not a
-0.6.0 release requirement.
+- [`tabulated`](#tabulated-models) — ordered source points with linear
+  interpolation (target release 0.9.0). Earlier version-1 schemas and loaders
+  reject this kind. Check consumer support before exchanging a table.
 
 The schema constrains identifier syntax independently from the set of model or
 characteristic identifiers a particular RTD-Sensor release can reconstruct. In
@@ -69,6 +69,39 @@ application-specific semantics. Human-readable model names and Python-specific
 provenance fields are likewise not automatically copied into the portable
 artifact; callers may place appropriate application-neutral provenance in
 `metadata` explicitly.
+
+## Tabulated models
+
+An illustrative table with two different interval slopes looks like this.
+
+```json
+{
+  "artifact_type": "portable_model_definition",
+  "format_version": 1,
+  "model_kind": "tabulated",
+  "definition": {
+    "interpolation_method": "linear",
+    "points": [
+      {"temperature_c": -16, "resistance_ohms": 92},
+      {"temperature_c": 0, "resistance_ohms": 100},
+      {"temperature_c": 25, "resistance_ohms": 106.25}
+    ]
+  }
+}
+```
+
+Keep at least two points in source order. Temperatures and positive
+resistances must increase strictly after decoding. For each adjacent pair,
+compute `s = (R1 - R0) / (T1 - T0)` and require a finite positive slope.
+Return source values exactly at knots. Between knots use `R0 + s * (T - T0)`
+and `T0 + (R - R0) / s` for the inverse. Reject extrapolation in both directions.
+The local sensitivities are `s` and `1 / s`. At an interior knot use the
+interval to the right, and at the final point use the last interval.
+For example, the table above gives 0.25 Ω/°C at 0 °C and 25 °C.
+
+Include source references and precision notes explicitly in `metadata` if
+appropriate. The Python loader returns these alongside the model. A JSON
+number alone cannot distinguish a published 100.0 Ω from 100.00 Ω.
 
 ## Piecewise continuity
 

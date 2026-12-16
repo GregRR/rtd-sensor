@@ -212,8 +212,9 @@ explicit candidate uncertainties, priorities and repeat policy. Evidence
 includes predicted fitted-curve uncertainty, conditioning and search limits.
 Acquisition and execution order remain outside the library.
 
-0.9.0 should also complete the currently deferred tabulated-model portable
-representation and conformance coverage, then perform a deliberate pre-1.0 review
+The development branch also supports [portable tabulated models](../portable/README.md#tabulated-models)
+in format version 1 and [binary64 table conformance](CONFORMANCE.md#tabulated-model-conformance)
+with independent C11 verification. Next, perform a deliberate pre-1.0 review
 of the public model, fitting, uncertainty, portable-format, self-heating, and
 calibration-design interfaces. Interfaces found to be provisional should be revised
 or explicitly deferred before the 1.0 compatibility commitment.
@@ -790,7 +791,7 @@ established scientific vocabulary while excluding conformance-only fixture
 semantics, keeps non-behavioral metadata separate, and supports characterized
 IEC 60751 PT-385, custom CVD, polynomial, and piecewise-polynomial definitions.
 Fitted polynomial results can therefore be reconstructed without rerunning the
-fit. Tabulated portability remains future work and is not a 0.6.0 blocker.
+fit. The 0.9.0 development branch extends the same format to tabulated models.
 
 ### 11. Characterized-reference-resistance binary32 conformance — implemented for 0.6.0
 

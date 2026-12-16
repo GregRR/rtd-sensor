@@ -20,6 +20,8 @@ from .models import (
     PiecewisePolynomialRTDModel,
     PiecewisePolynomialSegment,
     PolynomialRTDModel,
+    TabulatedRTDModel,
+    TabulatedRTDPoint,
 )
 
 FixtureStatus: TypeAlias = Literal["ok", "invalid_model"]
@@ -106,17 +108,101 @@ class PiecewisePolynomialFixture:
     anchors: tuple[FixtureAnchor, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class TabulatedFixture:
+    """Raw source rows allow intentionally invalid tables in the catalog."""
+
+    fixture_id: str
+    fixture_purpose: str
+    expected_status: FixtureStatus
+    points: tuple[tuple[float, float], ...]
+    source_precision: str = "1 °C, 0.1 Ω"
+
+    @property
+    def anchors(self) -> tuple[FixtureAnchor, ...]:
+        """Exercise every source row and the interior of every interval."""
+        anchors = []
+        for index, (temperature, _) in enumerate(self.points):
+            if index:
+                previous = self.points[index - 1][0]
+                anchors.append(
+                    FixtureAnchor((previous + temperature) / 2, ("interpolation",))
+                )
+            if index == 0:
+                location = "minimum_boundary"
+            elif index == len(self.points) - 1:
+                location = "maximum_boundary"
+            else:
+                location = "interior_knot"
+            anchors.append(FixtureAnchor(temperature, ("source_point", location)))
+        return tuple(anchors)
+
+
+TABULATED_FIXTURES = (
+    TabulatedFixture(
+        "tabulated_uneven",
+        "Unequal interval widths and changing slopes across two interior knots.",
+        "ok",
+        ((-40.0, 83.7), (0.0, 100.0), (30.0, 111.9), (110.0, 141.3)),
+    ),
+    TabulatedFixture(
+        "tabulated_two_points",
+        "Recomputing the final row from the slope loses one binary64 step.",
+        "ok",
+        ((0.0, 0.1), (25.0, 31.7)),
+    ),
+    TabulatedFixture(
+        "tabulated_single_row",
+        "Reject a table with no interval.",
+        "invalid_model",
+        ((0.0, 100.0),),
+    ),
+    TabulatedFixture(
+        "tabulated_duplicate_temperature",
+        "Reject a vertical interval.",
+        "invalid_model",
+        ((0.0, 100.0), (0.0, 101.0)),
+    ),
+    TabulatedFixture(
+        "tabulated_unsorted",
+        "Reject reversed source rows without sorting them.",
+        "invalid_model",
+        ((0.0, 100.0), (20.0, 110.0), (10.0, 105.0)),
+    ),
+    TabulatedFixture(
+        "tabulated_plateau",
+        "Reject a non-unique inverse.",
+        "invalid_model",
+        ((0.0, 100.0), (10.0, 100.0)),
+    ),
+    TabulatedFixture(
+        "tabulated_decreasing",
+        "Reject a decreasing final interval.",
+        "invalid_model",
+        ((0.0, 100.0), (10.0, 105.0), (20.0, 104.0)),
+    ),
+    TabulatedFixture(
+        "tabulated_nonpositive",
+        "Reject a zero source resistance.",
+        "invalid_model",
+        ((0.0, 0.0), (10.0, 5.0)),
+    ),
+)
+
+
 ModelFixture: TypeAlias = (
     CharacteristicModelFixture
     | CallendarVanDusenFixture
     | PolynomialFixture
     | PiecewisePolynomialFixture
+    | TabulatedFixture
 )
 ConfigurableFixtureModel: TypeAlias = (
     IEC60751RTDModel
     | CallendarVanDusenRTDModel
     | PolynomialRTDModel
     | PiecewisePolynomialRTDModel
+    | TabulatedRTDModel
 )
 
 
@@ -443,7 +529,7 @@ CHARACTERIZED_R0_BINARY32_FIXTURE_IDS: tuple[str, ...] = (
 
 def fixture_by_id(fixture_id: str) -> ModelFixture:
     """Return one conformance fixture by canonical local fixture ID."""
-    for fixture in MODEL_FIXTURES:
+    for fixture in (*MODEL_FIXTURES, *TABULATED_FIXTURES):
         if fixture.fixture_id == fixture_id:
             return fixture
     raise KeyError(fixture_id)
@@ -451,6 +537,15 @@ def fixture_by_id(fixture_id: str) -> ModelFixture:
 
 def build_fixture_model(fixture: ModelFixture) -> ConfigurableFixtureModel:
     """Construct the Python reference model for one fixture definition."""
+    if isinstance(fixture, TabulatedFixture):
+        return TabulatedRTDModel(
+            points=tuple(
+                TabulatedRTDPoint(temperature_c=t, resistance_ohms=r)
+                for t, r in fixture.points
+            ),
+            source_precision=fixture.source_precision,
+        )
+
     if isinstance(fixture, CharacteristicModelFixture):
         if fixture.characteristic_id != "iec60751_pt385":
             raise ValueError(

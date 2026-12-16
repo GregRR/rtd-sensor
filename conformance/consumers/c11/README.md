@@ -12,14 +12,22 @@ The implementation:
 
 - accepts characteristic, model, and custom-fixture data supplied from the
   committed conformance artifacts;
-- supports the three curve kinds currently published by conformance v1;
+- supports three normalized curve kinds and direct tables in ohms;
 - validates the published custom fixture definitions independently, including
   their `invalid_model` expectations;
 - uses Horner polynomial evaluation;
-- uses one bounded global-bisection inverse for all characteristics rather than
-  reproducing Python's curve-specific inversion strategies; and
+- uses bounded global bisection for normalized curves and direct linear
+  inversion for tables; and
 - returns the language-neutral conformance status vocabulary defined by
   `docs/CONFORMANCE.md`.
+
+The table runner calls `rtd_validate_table` once before evaluating immutable
+rows. `rtd_table_evaluate` uses binary search on the requested coordinate.
+At an interior knot the right interval determines both slopes. At the upper
+endpoint, conversion returns the stored value directly. For the two-point
+fixture, evaluating `0.1 + ((31.7 - 0.1) / 25) * 25` in binary64 with a
+rounded product misses 31.7 by one representable step. The exact-row
+checks catch that error even though it falls within the interpolation tolerance.
 
 The pytest driver in `tests/test_c_conformance_consumer.py` reads only the
 committed JSON artifacts when constructing the C test data. It compiles this
