@@ -1196,6 +1196,199 @@ def test_full_range_maximum_checks_both_one_sided_tabulated_limits() -> None:
     assert result.analytical_piece_count == 2
 
 
+def _endpoint_model(
+    family: str, right_slope: float
+) -> TabulatedRTDModel | PiecewisePolynomialRTDModel:
+    """Unit slope below 10 °C, specified slope in ohms/°C at the knot."""
+    if family == "table":
+        return TabulatedRTDModel(
+            points=(
+                TabulatedRTDPoint(temperature_c=0, resistance_ohms=100),
+                TabulatedRTDPoint(temperature_c=10, resistance_ohms=110),
+                TabulatedRTDPoint(
+                    temperature_c=20, resistance_ohms=110 + 10 * right_slope
+                ),
+            )
+        )
+    assert family == "polynomial"
+    # At x = T - 8 = 2 the ratio is 1.1 and its derivative is s.
+    s = right_slope / 100
+    return PiecewisePolynomialRTDModel(
+        reference_resistance_ohms=100,
+        segments=(
+            PiecewisePolynomialSegment(
+                minimum_temperature_c=0,
+                maximum_temperature_c=10,
+                coefficients=(1, 0.01),
+            ),
+            PiecewisePolynomialSegment(
+                minimum_temperature_c=10,
+                maximum_temperature_c=20,
+                temperature_origin_c=8,
+                coefficients=(1.1 - 1.5 * s, s / 2, s / 8),
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize("family", ["table", "polynomial"])
+def test_planners_include_exact_upper_knot_without_weighting_it(family: str) -> None:
+    model = _endpoint_model(family, 0.01)
+    runs = (CalibrationRun(0, 0.01), CalibrationRun(10, 0.01))
+    request = PolynomialDesignRequest(
+        candidates=runs,
+        degree=1,
+        repeat_policy="repeats_allowed",
+        fitted_minimum_temperature_c=0,
+        fitted_maximum_temperature_c=10,
+        nominal_minimum_temperature_c=0,
+        nominal_maximum_temperature_c=10,
+        priority_intervals=(
+            OperatingPriorityInterval(0, 5, 1),
+            OperatingPriorityInterval(5, 10, 0),
+        ),
+    )
+    complete = plan_complete_design(model, request, run_count=2)
+    next_plan = plan_next_observation(model, request, existing_runs=runs[:1])
+    profile = plan_run_budget_profile(
+        model, request, minimum_run_count=2, maximum_run_count=3
+    )
+    # A two-point line interpolates the runs. At 10 °C, 0.01 Ω divided by
+    # 0.01 Ω/°C gives 1 °C even though the whole upper half has zero priority.
+    maximum = complete.full_range_maximum
+    assert maximum.status == "established"
+    assert maximum.maximum_standard_uncertainty_c == pytest.approx(1.0)
+    assert maximum.maximum_variance_c2 == pytest.approx(1.0)
+    assert maximum.locations == (
+        experiment_design.MaximumUncertaintyLocation(10, "point"),
+    )
+    assert maximum.analytical_piece_count == 1
+    assert maximum.stationary_root_count == 1
+    assert next_plan.full_range_maximum == maximum
+    assert next_plan.best_candidate == runs[1]
+    assert profile.rows[0].plan == complete
+    for row in profile.rows:
+        assert row.plan is not None
+        assert row.plan.evidence.moment is profile.moment
+        # The third run still goes to the higher-priority lower endpoint,
+        # even though repeating 10 °C would reduce the maximum more.
+        assert row.plan.runs == (runs[0],) * (row.run_count - 1) + (runs[1],)
+        assert row.plan.full_range_maximum.locations == maximum.locations
+        assert row.plan.full_range_maximum.maximum_variance_c2 == pytest.approx(1.0)
+
+    # Extending the source past 10 °C must leave the integration and ranking
+    # identical to a model whose final interval ends at 10 °C.
+    control = TabulatedRTDModel(
+        points=(
+            TabulatedRTDPoint(temperature_c=0, resistance_ohms=100),
+            TabulatedRTDPoint(temperature_c=10, resistance_ohms=110),
+        )
+    )
+    baseline = plan_complete_design(control, request, run_count=2)
+    assert complete.runs == baseline.runs
+    assert complete.objective_variance_c2 == baseline.objective_variance_c2
+    moment = complete.evidence.moment
+    assert moment.analytical_pieces is not None
+    (piece,) = moment.analytical_pieces
+    assert (
+        piece.upper_endpoint_sensitivity_ohms_per_celsius
+        == model.resistance_sensitivity_ohms_per_celsius(10)
+    )
+    assert (
+        replace(
+            moment,
+            analytical_pieces=(
+                replace(piece, upper_endpoint_sensitivity_ohms_per_celsius=None),
+            ),
+        )
+        == baseline.evidence.moment
+    )
+
+
+@pytest.mark.parametrize("family", ["table", "polynomial"])
+def test_upper_knot_can_be_maximal_only_from_the_left(family: str) -> None:
+    # q(T) increases to 2.5. At the knot the slope doubles, so the point
+    # variance drops to 0.625 and only the in-range left limit wins.
+    result = _full_range_maximum_predicted_temperature_uncertainty(
+        _endpoint_model(family, 2),
+        _test_covariance(((1.0, 0.1), (0.1, 0.02)), reference_temperature_c=5),
+        fitted_minimum_temperature_c=0,
+        fitted_maximum_temperature_c=10,
+    )
+    assert result.maximum_variance_c2 == pytest.approx(2.5)
+    assert result.locations == (
+        experiment_design.MaximumUncertaintyLocation(10, "left_limit"),
+    )
+
+
+@pytest.mark.parametrize("family", ["table", "polynomial"])
+def test_lower_knot_excludes_the_out_of_range_left_limit(family: str) -> None:
+    result = _full_range_maximum_predicted_temperature_uncertainty(
+        _endpoint_model(family, 2),
+        _test_covariance(((1.0, -0.1), (-0.1, 0.02)), reference_temperature_c=15),
+        fitted_minimum_temperature_c=10,
+        fitted_maximum_temperature_c=20,
+    )
+    assert result.maximum_variance_c2 == pytest.approx(2.5 / 4)
+    assert result.locations == (
+        experiment_design.MaximumUncertaintyLocation(10, "point"),
+    )
+
+
+def test_exact_upper_knot_preserves_tied_endpoint_maxima() -> None:
+    # q(0) = 4, q(10) = 1. The exact knot slope of 0.5 makes both maxima 4.
+    result = _full_range_maximum_predicted_temperature_uncertainty(
+        _endpoint_model("table", 0.5),
+        _test_covariance(((1.25, -0.15), (-0.15, 0.05)), reference_temperature_c=5),
+        fitted_minimum_temperature_c=0,
+        fitted_maximum_temperature_c=10,
+    )
+    assert result.maximum_variance_c2 == 4
+    assert result.locations == (
+        experiment_design.MaximumUncertaintyLocation(0, "point"),
+        experiment_design.MaximumUncertaintyLocation(10, "point"),
+    )
+
+
+@pytest.mark.parametrize("family", ["table", "polynomial"])
+@pytest.mark.parametrize(
+    ("upper", "right_slope"),
+    [(math.nextafter(10.0, -math.inf), 0.01), (10.0, 1.0)],
+    ids=["one-float-before-knot", "equal-slopes-at-knot"],
+)
+def test_upper_endpoint_without_a_slope_jump_is_one_point(
+    family: str, upper: float, right_slope: float
+) -> None:
+    result = _full_range_maximum_predicted_temperature_uncertainty(
+        _endpoint_model(family, right_slope),
+        _test_covariance(((1.0, 0.1), (0.1, 0.02)), reference_temperature_c=upper / 2),
+        fitted_minimum_temperature_c=0,
+        fitted_maximum_temperature_c=upper,
+    )
+    assert result.maximum_variance_c2 == pytest.approx(2.5)
+    assert result.locations == (
+        experiment_design.MaximumUncertaintyLocation(upper, "point"),
+    )
+
+
+@pytest.mark.parametrize("slope", [0.0, -1.0, math.inf, math.nan])
+def test_invalid_frozen_endpoint_sensitivity_cannot_establish_a_maximum(
+    slope: float,
+) -> None:
+    piece = experiment_design.ResistanceSensitivityPiece(
+        minimum_temperature_c=0,
+        maximum_temperature_c=10,
+        local_origin_temperature_c=5,
+        coefficients_ohms_per_celsius=(1.0,),
+        upper_endpoint_sensitivity_ohms_per_celsius=slope,
+    )
+    with pytest.raises(RTDExperimentDesignError, match="finite and strictly positive"):
+        _numerics._maximum_from_pieces(
+            _test_covariance(((1.0, 0.1), (0.1, 0.02)), reference_temperature_c=5),
+            (piece,),
+        )
+
+
 def test_full_range_maximum_recognizes_builtin_cvd_module() -> None:
     covariance = _test_covariance(
         ((1.0, 0.0), (0.0, 1.0e-4)),

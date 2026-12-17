@@ -1935,6 +1935,22 @@ directly**. It does not approximate one-sided limits by ``T +/- epsilon`` or
 ``math.nextafter`` probing. This internal cooperation does not enlarge the public
 ``RTDModel`` protocol.
 
+The fitted range is **closed**. If its upper endpoint ``b`` coincides exactly
+with an interior table or polynomial knot, the segment to the right owns
+``r(b) = dR/dT`` even when the declared nominal range also ends at ``b``.
+Clipping to positive-width intervals would lose that point. Freeze its slope
+in ``upper_endpoint_sensitivity_ohms_per_celsius`` on the final
+``ResistanceSensitivityPiece``. The polynomial on that piece still supplies
+the in-range left limit ``r(b−)``. This keeps the integration partition,
+quadrature, stationary-root search and design ranking unchanged.
+
+For the maximum diagnostic, use the same fitted resistance variance ``q(b)``
+for both ``q(b) / r(b)^2`` (``point``) and ``q(b) / r(b−)^2``
+(``left_limit``). Equal slopes give one point. At the fitted lower endpoint,
+the first retained piece already owns the point and the left limit lies
+outside the fitted range. At the source model's final endpoint, the last
+segment owns the point.
+
 For third-party nonsmooth models, declared breakpoint temperatures split the
 integration and the package does not infer those boundaries by sampling. The initial
 third-party criterion uses only the public

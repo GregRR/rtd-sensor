@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import ModuleType
 from typing import Literal
 
@@ -911,12 +911,18 @@ _MAX_STATIONARY_POLYNOMIAL_DEGREE = 34
 
 @dataclass(frozen=True, slots=True)
 class ResistanceSensitivityPiece:
-    """One package-owned analytical dR/dT polynomial over a closed interval."""
+    """Analytical dR/dT on one positive-width interval, including its limits.
+
+    When the fitted maximum is an interior source knot, the final polynomial
+    gives the left limit there. The optional endpoint value holds the exact
+    point sensitivity from the source interval on the right.
+    """
 
     minimum_temperature_c: float
     maximum_temperature_c: float
     local_origin_temperature_c: float
     coefficients_ohms_per_celsius: tuple[float, ...]
+    upper_endpoint_sensitivity_ohms_per_celsius: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1049,6 +1055,16 @@ def _check_package_range(model: object, minimum_c: float, maximum_c: float) -> N
         )
 
 
+def _with_upper_knot(
+    pieces: list[ResistanceSensitivityPiece], point_slope: float
+) -> tuple[ResistanceSensitivityPiece, ...]:
+    """Keep the right-owned point without adding a zero-width polynomial."""
+    pieces[-1] = replace(
+        pieces[-1], upper_endpoint_sensitivity_ohms_per_celsius=point_slope
+    )
+    return tuple(pieces)
+
+
 def _package_sensitivity_pieces(
     model: object,
     *,
@@ -1065,6 +1081,8 @@ def _package_sensitivity_pieces(
         temperatures = model._temperatures_c
         slopes = model._slopes_ohms_per_celsius
         for index, slope in enumerate(slopes):
+            if temperatures[index] == fitted_maximum_temperature_c:
+                return _with_upper_knot(pieces, slope)
             lower = max(fitted_minimum_temperature_c, temperatures[index])
             upper = min(fitted_maximum_temperature_c, temperatures[index + 1])
             if lower >= upper:
@@ -1156,6 +1174,14 @@ def _package_sensitivity_pieces(
 
     if isinstance(curve, _PiecewisePolynomialRTDCurve):
         for segment in curve.segments:
+            if segment.minimum_temperature_c == fitted_maximum_temperature_c:
+                return _with_upper_knot(
+                    pieces,
+                    resistance_scale
+                    * segment.resistance_ratio_slope_unchecked(
+                        fitted_maximum_temperature_c
+                    ),
+                )
             lower = max(fitted_minimum_temperature_c, segment.minimum_temperature_c)
             upper = min(fitted_maximum_temperature_c, segment.maximum_temperature_c)
             if lower >= upper:
@@ -1296,9 +1322,8 @@ def _stationary_roots_in_interval(
     return roots
 
 
-def _predicted_temperature_variance_at_piece_temperature(
+def _predicted_resistance_variance(
     covariance: ProspectivePolynomialCovariance,
-    piece: ResistanceSensitivityPiece,
     temperature_c: float,
 ) -> float:
     x = temperature_c - covariance.reference_temperature_c
@@ -1306,19 +1331,19 @@ def _predicted_temperature_variance_at_piece_temperature(
     for _ in range(len(covariance.covariance_matrix) - 1):
         basis.append(basis[-1] * x)
     try:
-        resistance_variance = _covariance_quadratic_form(
+        return _covariance_quadratic_form(
             tuple(basis),
             covariance.covariance_matrix,
-        )
-        local_temperature = temperature_c - piece.local_origin_temperature_c
-        resistance_sensitivity = _polynomial_value(
-            piece.coefficients_ohms_per_celsius,
-            local_temperature,
         )
     except (OverflowError, ValueError) as error:
         raise RTDExperimentDesignError(
             "Predicted fitted-curve temperature variance is not finitely representable"
         ) from error
+
+
+def _temperature_variance(
+    resistance_variance: float, resistance_sensitivity: float
+) -> float:
     if not math.isfinite(resistance_sensitivity) or resistance_sensitivity <= 0.0:
         raise RTDExperimentDesignError(
             "Package analytical resistance sensitivity must remain finite and "
@@ -1428,38 +1453,45 @@ def _maximum_from_pieces(
         )
         stationary_root_count += len(roots)
 
-        lower_side: Literal["point", "right_limit"] = (
-            "point" if piece_index == 0 else "right_limit"
+        candidates = [
+            MaximumUncertaintyLocation(
+                piece.minimum_temperature_c,
+                "point" if piece_index == 0 else "right_limit",
+            ),
+            MaximumUncertaintyLocation(
+                piece.maximum_temperature_c,
+                "point" if piece_index == len(pieces) - 1 else "left_limit",
+            ),
+        ]
+        candidates.extend(
+            MaximumUncertaintyLocation(piece.local_origin_temperature_c + root, "point")
+            for root in roots
         )
-        upper_side: Literal["point", "left_limit"] = (
-            "point" if piece_index == len(pieces) - 1 else "left_limit"
-        )
-        for temperature_c, side in (
-            (piece.minimum_temperature_c, lower_side),
-            (piece.maximum_temperature_c, upper_side),
-        ):
-            evaluations.append(
-                (
-                    _predicted_temperature_variance_at_piece_temperature(
-                        covariance,
-                        piece,
-                        temperature_c,
-                    ),
-                    MaximumUncertaintyLocation(temperature_c, side),
-                )
+        for location in candidates:
+            temperature_c = location.temperature_c
+            resistance_variance = _predicted_resistance_variance(
+                covariance, temperature_c
             )
-
-        for root in roots:
-            temperature_c = piece.local_origin_temperature_c + root
-            evaluations.append(
-                (
-                    _predicted_temperature_variance_at_piece_temperature(
-                        covariance,
-                        piece,
-                        temperature_c,
-                    ),
-                    MaximumUncertaintyLocation(temperature_c, "point"),
+            slope = _polynomial_value(
+                piece.coefficients_ohms_per_celsius,
+                temperature_c - piece.local_origin_temperature_c,
+            )
+            point_slope = piece.upper_endpoint_sensitivity_ohms_per_celsius
+            if (
+                temperature_c == piece.maximum_temperature_c
+                and point_slope is not None
+                and point_slope != slope
+            ):
+                # One q(T), two distinct sensitivities at the same temperature.
+                evaluations.append(
+                    (
+                        _temperature_variance(resistance_variance, slope),
+                        MaximumUncertaintyLocation(temperature_c, "left_limit"),
+                    )
                 )
+                slope = point_slope
+            evaluations.append(
+                (_temperature_variance(resistance_variance, slope), location)
             )
 
     maximum_variance = max(value for value, _ in evaluations)

@@ -158,6 +158,14 @@ Both plan types expose `objective_variance_c2`, its square root
 | `selected.score.trace` | `SensitivityWeightedTraceObjective` includes the objective, RMS, integration error contribution and independent trace audit. |
 | `selected.full_range_maximum` | `MaximumPredictedTemperatureUncertainty` reports `established` with `MaximumUncertaintyLocation` values, including one-sided limits, or `not_established` with a reason for black-box models. |
 
+The maximum includes both fitted endpoints, even in regions of zero priority.
+If the upper endpoint is an interior table or polynomial knot, the segment
+on the right defines the value at the point. The last `ResistanceSensitivityPiece`
+stores that slope in `upper_endpoint_sensitivity_ohms_per_celsius`. Its polynomial
+gives the slope approaching from the left. When the slopes differ, check
+`location.side` to see whether the maximum occurs at the `point` or is
+approached as a `left_limit`. The isolated point carries no integration weight.
+
 The criterion is **sensitivity-weighted I-optimality**. It minimizes
 priority-weighted mean fitted-curve temperature variance over a continuous
 range. [Atkinson (2015)](https://doi.org/10.1002/9781118445112.stat04090.pub2)

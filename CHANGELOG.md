@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+* Calibration planners now check both the exact upper endpoint and its left-hand limit when a fitted range ends at an interior knot of a tabulated or piecewise polynomial model. This prevents understated maximum uncertainty and incorrect maximum locations.
 * The independent C11 binary64 consumer now rounds products before adding them in resistance-ratio calculations. This prevents fused multiply-add instructions from shifting published endpoints and causing false out-of-range results.
 * Conformance release verification and bundling now reject symlinked payloads, symlinked directories, and a symlinked manifest, and require every payload to be a regular file inside the release tree. The bundle is written from exactly the bytes that were verified.
 * Conformance release verification now validates the manifest structure (required/unexpected fields, artifact type, format version, entry digests and sizes), rejects self-reference, and requires the listed files to match the canonical release payload set and the JSON files actually present, so an empty or incomplete manifest no longer passes `--check`.
