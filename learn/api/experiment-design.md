@@ -155,7 +155,7 @@ Both plan types expose `objective_variance_c2`, its square root
 | `selected` | `SelectedPolynomialDesignDiagnostics` combines the score and the separate maximum diagnostic. |
 | `selected.score` | `PolynomialDesignScore` records run temperatures, uncertainties, parameter rank, distinct count, fitted and observed ranges and `covers_complete_fitted_range`. |
 | `selected.score.covariance` | `ProspectivePolynomialCovariance` holds coefficient covariance in the common midpoint basis, scaling, solver and conditioning evidence. |
-| `selected.score.trace` | `SensitivityWeightedTraceObjective` includes the objective, RMS, integration error contribution and independent trace audit. |
+| `selected.score.trace` | `SensitivityWeightedTraceObjective` includes the objective, RMS, integration error contribution, scoring method and numerical audit. |
 | `selected.full_range_maximum` | `MaximumPredictedTemperatureUncertainty` reports `established` with `MaximumUncertaintyLocation` values, including one-sided limits, or `not_established` with a reason for black-box models. |
 
 The maximum includes both fitted endpoints, even in regions of zero priority.
@@ -173,6 +173,23 @@ also uses the name V-optimality. [NIST](https://www.itl.nist.gov/div898/handbook
 uses V-optimality for an average over specified points. Only exactly equal
 computed binary64 objectives tie. A tiny difference may have no practical
 experimental significance.
+
+### Interpreting the numerical audit
+
+Use `trace.objective_variance_c2` for comparisons. When large terms cancel,
+the expanded covariance and moment matrices can lose too many digits to
+rank designs reliably. The planner then uses the original QR factor and
+the frozen quadrature factors to sum squared prediction contributions.
+
+| `trace.trace_method` | How the score is checked |
+| --- | --- |
+| `row_major_fsum` | A second summation by row checks the expanded trace against `roundoff_audit_allowance_c2`. |
+| `qr_kronrod_squared_norm` | The embedded Gauss estimate checks the Kronrod score against `factor_audit_allowance_c2`. |
+
+`trace.expanded_trace_c2` retains the original matrix calculation, which can
+even be negative under severe cancellation. The matrix roundoff allowance
+and `moment_error_contribution_c2` describe that calculation. A failed audit
+raises `RTDExperimentDesignError`. Neither allowance determines ties.
 
 ## Errors
 

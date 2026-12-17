@@ -66,6 +66,9 @@ class ProspectivePolynomialCovariance:
     scaled_system_condition_limit: float
     conditioning_method: str
     solver: str
+    scaled_qr_upper: tuple[tuple[float, ...], ...] = ()
+    minimum_standard_uncertainty_ohms: float | None = None
+    coefficient_scale_bounds: tuple[float, ...] = ()
 
 
 def _as_planning_float(value: float, *, name: str) -> float:
@@ -182,6 +185,24 @@ def _prospective_polynomial_covariance(
     return _covariance_for_runs(runs, degree, reference_temperature_c)
 
 
+# Switch before an expanded calculation risks losing half its significant digits.
+_TRACE_SCREEN_RELATIVE = math.sqrt(sys.float_info.epsilon)
+
+
+def _scaled_qr_projection(
+    upper: tuple[tuple[float, ...], ...],
+    uncertainty: float,
+    rhs: Sequence[float],
+    first: int,
+) -> list[float]:
+    """Solve R.T y = rhs, skipping known leading zeros, then return u_min y."""
+    y = [0.0] * len(upper)
+    for j in range(first, len(upper)):
+        projection = math.fsum(upper[k][j] * y[k] for k in range(first, j))
+        y[j] = (rhs[j] - projection) / upper[j][j]
+    return [uncertainty * value for value in y]
+
+
 def _covariance_for_runs(
     runs: tuple[CalibrationRun, ...], degree: int, reference_temperature_c: float
 ) -> ProspectivePolynomialCovariance:
@@ -236,6 +257,28 @@ def _covariance_for_runs(
             scaled_covariance,
             transform,
         )
+        scale_bounds = _coefficient_scale_bounds(scaled_covariance, transform)
+        # The trace can look well resolved after cancellation has already
+        # damaged the individual coefficient variances. In that case form
+        # C_theta as the Gram matrix of the rows of u_min A R^-1.
+        roundoff_scale = 8 * (degree + 1) ** 2 * sys.float_info.epsilon
+        if any(
+            transformed_covariance[i][i] <= 0.0
+            or roundoff_scale * bound * bound
+            > _TRACE_SCREEN_RELATIVE * transformed_covariance[i][i]
+            for i, bound in enumerate(scale_bounds)
+        ):
+            rows = [
+                _scaled_qr_projection(upper, minimum_uncertainty, row, i)
+                for i, row in enumerate(transform)
+            ]
+            transformed_covariance = tuple(
+                tuple(
+                    math.fsum(a * b for a, b in zip(left, right, strict=True))
+                    for right in rows
+                )
+                for left in rows
+            )
     except RTDFitError as error:
         raise _InadmissibleDesign(error) from error
     except (OverflowError, ValueError) as error:
@@ -254,10 +297,13 @@ def _covariance_for_runs(
     # A full-rank design with positive absolute uncertainties has strictly
     # positive parameter variances. A zero diagonal can hide underflow before
     # the trace audit and make an unusable design look perfectly precise.
-    if not all(
-        math.isfinite(value) for row in covariance_matrix for value in row
-    ) or not all(
-        covariance_matrix[index][index] > 0.0 for index in range(len(covariance_matrix))
+    if (
+        not all(math.isfinite(value) for value in scale_bounds)
+        or not all(math.isfinite(value) for row in covariance_matrix for value in row)
+        or not all(
+            covariance_matrix[index][index] > 0.0
+            for index in range(len(covariance_matrix))
+        )
     ):
         raise RTDExperimentDesignError(
             "Prospective polynomial covariance is not finitely representable"
@@ -273,6 +319,21 @@ def _covariance_for_runs(
         scaled_system_condition_limit=_MAX_SCALED_SYSTEM_CONDITION_NUMBER,
         conditioning_method=_CONDITIONING_METHOD,
         solver=_SOLVER,
+        scaled_qr_upper=upper,
+        minimum_standard_uncertainty_ohms=minimum_uncertainty,
+        coefficient_scale_bounds=scale_bounds,
+    )
+
+
+def _coefficient_scale_bounds(
+    scaled_covariance: tuple[tuple[float, ...], ...],
+    transform: tuple[tuple[float, ...], ...],
+) -> tuple[float, ...]:
+    """Bound coefficient scales before signed re-centering terms cancel."""
+    deviations = tuple(math.sqrt(row[i]) for i, row in enumerate(scaled_covariance))
+    return tuple(
+        math.fsum(abs(value) * deviations[j] for j, value in enumerate(row))
+        for row in transform
     )
 
 
@@ -382,6 +443,9 @@ class SensitivityWeightedMomentMatrix:
     adaptive_subdivision_occurred: bool
     integration_method: str
     relative_error_target: float
+    factor_reference_temperature_c: float | None = None
+    kronrod_factor: tuple[tuple[float, ...], ...] = ()
+    gauss_factor: tuple[tuple[float, ...], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,6 +454,8 @@ class _QuadratureEstimate:
     absolute_integrals: tuple[float, ...]
     errors: tuple[float, ...]
     evaluation_count: int
+    # T, integrand's constant component, Kronrod weight, embedded Gauss weight.
+    samples: tuple[tuple[float, float, float, float], ...]
 
 
 def _validated_priority_partition(
@@ -568,6 +634,9 @@ def _gauss_kronrod_15_31_vector(
     absolute_half_length = abs(half_length)
 
     center_values = evaluate(center)
+    samples = [
+        (center, center_values[0], _GK31_KRONROD_WEIGHTS[15], _GK31_GAUSS_WEIGHTS[7])
+    ]
     component_count = len(center_values)
     # The explicit comprehensions below are clearer than broadcasting and keep the
     # package dependency-free.
@@ -590,18 +659,21 @@ def _gauss_kronrod_15_31_vector(
         abscissa = half_length * _GK31_ABSCISSAE[index]
         left_values = evaluate(center - abscissa)
         right_values = evaluate(center + abscissa)
+        wk = _GK31_KRONROD_WEIGHTS[index]
+        wg = _GK31_GAUSS_WEIGHTS[index // 2] if index % 2 else 0.0
+        samples.append((center - abscissa, left_values[0], wk, wg))
+        samples.append((center + abscissa, right_values[0], wk, wg))
         evaluation_count += 2
         sampled_pairs.append((index, left_values, right_values))
         for component in range(component_count):
             pair_sum = left_values[component] + right_values[component]
-            kronrod[component] += _GK31_KRONROD_WEIGHTS[index] * pair_sum
-            absolute[component] += _GK31_KRONROD_WEIGHTS[index] * (
+            kronrod[component] += wk * pair_sum
+            absolute[component] += wk * (
                 abs(left_values[component]) + abs(right_values[component])
             )
-        if index % 2 == 1:
-            gauss_weight = _GK31_GAUSS_WEIGHTS[(index - 1) // 2]
+        if wg:
             for component in range(component_count):
-                gauss[component] += gauss_weight * (
+                gauss[component] += wg * (
                     left_values[component] + right_values[component]
                 )
 
@@ -646,7 +718,28 @@ def _gauss_kronrod_15_31_vector(
         absolute_integrals=absolute_integrals,
         errors=tuple(errors),
         evaluation_count=evaluation_count,
+        samples=tuple(samples),
     )
+
+
+def _append_moment_row(factor: list[list[float]], x: float, amplitude: float) -> None:
+    """Fold amplitude * (1, x, ..., x**d) into a square root by Givens QR."""
+    if not math.isfinite(amplitude) or amplitude <= 0.0:
+        raise RTDExperimentDesignError("Moment factor weight is not representable")
+    row = [amplitude]
+    for _ in range(1, len(factor)):
+        row.append(row[-1] * x)
+    for i, pivot in enumerate(factor):
+        if row[i] == 0.0:
+            continue
+        norm = math.hypot(pivot[i], row[i])
+        cosine, sine = pivot[i] / norm, row[i] / norm
+        pivot[i] = norm
+        for j in range(i + 1, len(factor)):
+            pivot[j], row[j] = (
+                cosine * pivot[j] + sine * row[j],
+                cosine * row[j] - sine * pivot[j],
+            )
 
 
 def _quadrature_estimate_meets_target(estimate: _QuadratureEstimate) -> bool:
@@ -734,6 +827,25 @@ def _sensitivity_weighted_moment_matrix(
     )
 
 
+def _priority_normalization(
+    priorities: tuple[OperatingPriorityInterval, ...], densities: tuple[float, ...]
+) -> float:
+    try:
+        total = math.fsum(
+            weight * (interval.maximum_temperature_c - interval.minimum_temperature_c)
+            for interval, weight in zip(priorities, densities, strict=True)
+        )
+    except OverflowError as error:
+        raise RTDExperimentDesignError(
+            "Operating-priority normalization is not finitely representable"
+        ) from error
+    if not math.isfinite(total) or total <= 0.0:
+        raise RTDExperimentDesignError(
+            "Operating-priority normalization is not finitely representable"
+        )
+    return total
+
+
 def _integrate_moment(
     model: RTDUncertaintyModel,
     *,
@@ -768,17 +880,21 @@ def _integrate_moment(
         )
     )
 
-    normalization = math.fsum(
-        interval.relative_weight_density
-        * (interval.maximum_temperature_c - interval.minimum_temperature_c)
-        for interval in priorities
-    )
-    if not math.isfinite(normalization) or normalization <= 0.0:
-        raise RTDExperimentDesignError(
-            "Operating-priority normalization is not finitely representable"
-        )
-
+    # Remove a common priority scale before either quadrature rule rounds
+    # the integrand. Retain the original densities and W as request evidence.
+    densities = tuple(p.relative_weight_density for p in priorities)
+    original_normalization = _priority_normalization(priorities, densities)
+    density_scale = max(densities)
+    scaled = tuple(weight / density_scale for weight in densities)
+    if any(w > 0 and s == 0 for w, s in zip(densities, scaled, strict=True)):
+        raise RTDExperimentDesignError("Relative priority density underflowed")
+    normalization = _priority_normalization(priorities, scaled)
+    support = [p for p in priorities if p.relative_weight_density > 0.0]
+    start = support[0].minimum_temperature_c
+    factor_reference = start + 0.5 * (support[-1].maximum_temperature_c - start)
     dimension = degree + 1
+    kronrod_factor = [[0.0] * dimension for _ in range(dimension)]
+    gauss_factor = [[0.0] * dimension for _ in range(dimension)]
     component_count = dimension * (dimension + 1) // 2
     value_terms: list[list[float]] = [[] for _ in range(component_count)]
     error_terms: list[list[float]] = [[] for _ in range(component_count)]
@@ -805,7 +921,7 @@ def _integrate_moment(
             and upper <= priority.maximum_temperature_c
         ):
             raise AssertionError("Structural partition escaped its priority interval")
-        initial_pieces.append((lower, upper, priority.relative_weight_density))
+        initial_pieces.append((lower, upper, scaled[priority_index]))
 
     for initial_lower, initial_upper, weight in initial_pieces:
         if weight == 0.0:
@@ -835,6 +951,17 @@ def _integrate_moment(
             interval_evaluation_count += 1
             sensitivity_evaluation_count += estimate.evaluation_count
             if _quadrature_estimate_meets_target(estimate):
+                # Only accepted leaves contribute. G[0,0] already contains
+                # w*s², so neither rule needs another nominal-model call.
+                width_scale = math.sqrt(0.5 * (upper - lower)) / math.sqrt(
+                    normalization
+                )
+                for temperature, scale, wk, wg in estimate.samples:
+                    amplitude = math.sqrt(scale) * width_scale
+                    x = temperature - factor_reference
+                    _append_moment_row(kronrod_factor, x, amplitude * math.sqrt(wk))
+                    if wg:
+                        _append_moment_row(gauss_factor, x, amplitude * math.sqrt(wg))
                 accepted_subinterval_count += 1
                 adaptive_subdivision_occurred = (
                     adaptive_subdivision_occurred or subdivided
@@ -855,6 +982,14 @@ def _integrate_moment(
             # left-before-right, as specified in DESIGN.md.
             stack.append((midpoint, upper, True))
             stack.append((lower, midpoint, True))
+
+    if not all(
+        math.isfinite(value)
+        for factor in (kronrod_factor, gauss_factor)
+        for row in factor
+        for value in row
+    ):
+        raise RTDExperimentDesignError("Moment factors are not finitely representable")
 
     upper_values = tuple(math.fsum(terms) / normalization for terms in value_terms)
     upper_errors = tuple(math.fsum(terms) / normalization for terms in error_terms)
@@ -895,13 +1030,16 @@ def _integrate_moment(
         priority_intervals=priorities,
         sensitivity_breakpoints_c=breakpoints,
         analytical_pieces=pieces,
-        priority_normalization_c=normalization,
+        priority_normalization_c=original_normalization,
         structural_partition_c=structural_partition,
         accepted_subinterval_count=accepted_subinterval_count,
         sensitivity_evaluation_count=sensitivity_evaluation_count,
         adaptive_subdivision_occurred=adaptive_subdivision_occurred,
         integration_method=_MOMENT_INTEGRATION_METHOD,
         relative_error_target=_MOMENT_RELATIVE_ERROR_TARGET,
+        factor_reference_temperature_c=factor_reference,
+        kronrod_factor=tuple(map(tuple, kronrod_factor)),
+        gauss_factor=tuple(map(tuple, gauss_factor)),
     )
 
 
@@ -1514,6 +1652,8 @@ def _maximum_from_pieces(
 _I_OPTIMAL_CRITERION = "sensitivity_weighted_i_optimal"
 _TRACE_METHOD = "row_major_fsum"
 _TRACE_AUDIT_METHOD = "row_blocked_fsum"
+# Two estimates with the measured 5e-7 per-score error envelope (DESIGN.md).
+_FACTOR_AUDIT_RELATIVE = 1e-6
 
 
 @dataclass(frozen=True, slots=True)
@@ -1529,6 +1669,8 @@ class SensitivityWeightedTraceObjective:
     moment_error_contribution_c2: float
     trace_method: str
     audit_method: str
+    expanded_trace_c2: float | None = None
+    factor_audit_allowance_c2: float | None = None
 
     def reductions_to(
         self, later: SensitivityWeightedTraceObjective
@@ -1616,17 +1758,68 @@ def _validated_trace_inputs(
     return dimension
 
 
+def _factorized_objectives(
+    covariance: ProspectivePolynomialCovariance,
+    moment: SensitivityWeightedMomentMatrix,
+) -> tuple[float, float]:
+    """Compute the Kronrod and embedded Gauss traces as positive squared norms."""
+    upper = covariance.scaled_qr_upper
+    uncertainty = covariance.minimum_standard_uncertainty_ohms
+    reference = moment.factor_reference_temperature_c
+    size = len(moment.parameter_names)
+    if (
+        uncertainty is None
+        or reference is None
+        or any(
+            len(matrix) != size or any(len(row) != size for row in matrix)
+            for matrix in (upper, moment.kronrod_factor, moment.gauss_factor)
+        )
+    ):
+        raise RTDExperimentDesignError(
+            "Cancellation requires complete QR and moment factors"
+        )
+
+    def squared_norm(factor: tuple[tuple[float, ...], ...]) -> float:
+        terms: list[float] = []
+        for i, row in enumerate(factor):
+            # F and the basis transform B are upper triangular (DESIGN.md).
+            rhs = [0.0] * size
+            for j in range(i, size):
+                rhs[j] = math.fsum(row[k] * transform[k][j] for k in range(i, j + 1))
+            projected = _scaled_qr_projection(upper, uncertainty, rhs, i)
+            terms.extend(value * value for value in projected)
+        return math.fsum(terms)
+
+    try:
+        transform = _shift_scaled_polynomial_transform(
+            size,
+            scaled_center_c=covariance.scaled_temperature_center_c,
+            scaled_half_range_c=covariance.scaled_temperature_half_range_c,
+            reference_temperature_c=reference,
+        )
+        scores = squared_norm(moment.kronrod_factor), squared_norm(moment.gauss_factor)
+    except (OverflowError, ValueError, ZeroDivisionError) as error:
+        raise RTDExperimentDesignError(
+            "Factorized objective is not finitely representable"
+        ) from error
+    if not all(math.isfinite(score) for score in scores):
+        raise RTDExperimentDesignError(
+            "Factorized objective is not finitely representable"
+        )
+    if min(scores) < sys.float_info.min:
+        raise RTDExperimentDesignError("Factorized objective underflowed")
+    return scores
+
+
 def _sensitivity_weighted_trace_objective(
     covariance: ProspectivePolynomialCovariance,
     moment: SensitivityWeightedMomentMatrix,
 ) -> SensitivityWeightedTraceObjective:
     """Evaluate ``J_T = trace(C_theta M_T)`` with deterministic audit evidence.
 
-    Ranking uses one canonical row-major ``math.fsum`` over the frozen binary64
-    matrices. Re-evaluating that exact path must be bit-identical. A deliberately
-    different upper-triangle representation is checked only as a numerical
-    invariant using the cancellation-aware ULP allowance documented in DESIGN.md;
-    that allowance never changes ranking or exact-tie semantics.
+    Screen the expanded trace for cancellation before accepting its score.
+    When necessary, use the frozen square roots of the moment and the original
+    QR system. Neither the screen nor the audit changes exact-tie semantics.
     """
 
     dimension = _validated_trace_inputs(covariance, moment)
@@ -1642,7 +1835,6 @@ def _sensitivity_weighted_trace_objective(
                 "Sensitivity-weighted I-optimal objective is not finitely representable"
             )
         objective = math.fsum(products)
-        repeated_objective = math.fsum(products)
         absolute_sum = math.fsum(abs(value) for value in products)
         audit_row_sums = tuple(
             math.fsum(products[row * dimension : (row + 1) * dimension])
@@ -1655,15 +1847,17 @@ def _sensitivity_weighted_trace_objective(
             for row in range(dimension)
             for column in range(dimension)
         )
+        # |C_scaled[i,j]| <= sigma_i sigma_j, and likewise for M.
+        # This scale also sees cancellation hidden inside A C_scaled A.T.
+        scale = math.fsum(
+            bound * math.sqrt(moment.moment_matrix[i][i])
+            for i, bound in enumerate(covariance.coefficient_scale_bounds)
+        )
     except OverflowError as error:
         raise RTDExperimentDesignError(
             "Sensitivity-weighted I-optimal objective is not finitely representable"
         ) from error
 
-    if repeated_objective != objective:
-        raise RTDExperimentDesignError(
-            "Canonical sensitivity-weighted trace evaluation is not deterministic"
-        )
     if not all(
         math.isfinite(value)
         for value in (
@@ -1676,23 +1870,6 @@ def _sensitivity_weighted_trace_objective(
         raise RTDExperimentDesignError(
             "Sensitivity-weighted I-optimal objective is not finitely representable"
         )
-    if objective < 0.0:
-        raise RTDExperimentDesignError(
-            "Sensitivity-weighted I-optimal objective produced a negative variance"
-        )
-    if objective < sys.float_info.min and any(
-        covariance.covariance_matrix[index][index] > 0.0
-        and moment.moment_matrix[index][index] > 0.0
-        for index in range(dimension)
-    ):
-        # trace(C*M) is strictly positive when C is positive semidefinite with
-        # a positive diagonal entry where M is positive definite; zero or
-        # subnormal results are underflow, not a genuinely certain design.
-        raise RTDExperimentDesignError(
-            "Sensitivity-weighted I-optimal objective underflowed; the positive "
-            "variance is not representable with binary64 precision"
-        )
-
     term_count = dimension * dimension
     roundoff_allowance = (
         8.0 * term_count * math.ulp(absolute_sum) if absolute_sum > 0.0 else 0.0
@@ -1703,6 +1880,25 @@ def _sensitivity_weighted_trace_objective(
             "Independent trace audit exceeded the deterministic roundoff allowance"
         )
 
+    expanded_trace = objective
+    trace_method, audit_method = _TRACE_METHOD, _TRACE_AUDIT_METHOD
+    factor_allowance = None
+    transformation_screen = 8 * term_count * sys.float_info.epsilon * scale * scale
+    if (
+        objective < sys.float_info.min
+        or max(roundoff_allowance, transformation_screen) + moment_error_contribution
+        > _TRACE_SCREEN_RELATIVE * objective
+    ):
+        objective, audit_objective = _factorized_objectives(covariance, moment)
+        trace_method, audit_method = "qr_kronrod_squared_norm", "qr_gauss_squared_norm"
+        audit_difference = abs(objective - audit_objective)
+        factor_allowance = _FACTOR_AUDIT_RELATIVE * max(objective, audit_objective)
+        if audit_difference > factor_allowance:
+            raise RTDExperimentDesignError(
+                "Factorized Gauss and Kronrod objectives disagree beyond the "
+                "numerical allowance"
+            )
+
     return SensitivityWeightedTraceObjective(
         objective_variance_c2=objective,
         weighted_rms_standard_uncertainty_c=math.sqrt(objective),
@@ -1711,8 +1907,10 @@ def _sensitivity_weighted_trace_objective(
         audit_objective_variance_c2=audit_objective,
         audit_difference_c2=audit_difference,
         moment_error_contribution_c2=moment_error_contribution,
-        trace_method=_TRACE_METHOD,
-        audit_method=_TRACE_AUDIT_METHOD,
+        trace_method=trace_method,
+        audit_method=audit_method,
+        expanded_trace_c2=expanded_trace,
+        factor_audit_allowance_c2=factor_allowance,
     )
 
 

@@ -925,8 +925,9 @@ def test_moment_matrix_adapts_deterministically_for_smooth_black_box() -> None:
             self.evaluated_temperatures.append(temperature_c)
             return 1.0 + 0.2 * math.sin(5.0 * temperature_c)
 
+    model = SmoothModel(1.0)
     first = _sensitivity_weighted_moment_matrix(
-        SmoothModel(1.0),
+        model,
         degree=4,
         planning_reference_temperature_c=0.0,
         fitted_minimum_temperature_c=-1.0,
@@ -950,6 +951,16 @@ def test_moment_matrix_adapts_deterministically_for_smooth_black_box() -> None:
     assert first.adaptive_subdivision_occurred is True
     assert first.accepted_subinterval_count == 2
     assert first.sensitivity_evaluation_count == 93
+    assert len(model.evaluated_temperatures) == 93
+    # The rejected parent contributes to neither factor. Both use the
+    # accepted samples and reproduce the normalized Gram matrix.
+    assert first.factor_reference_temperature_c == first.reference_temperature_c
+    for factor in (first.kronrod_factor, first.gauss_factor):
+        assert len(factor) == 5
+        for i, row in enumerate(first.moment_matrix):
+            for j, expected in enumerate(row):
+                value = math.fsum(r[i] * r[j] for r in factor)
+                assert value == pytest.approx(expected, rel=1e-12, abs=1e-15)
 
 
 def test_trace_objective_matches_direct_piecewise_analytic_integral() -> None:
@@ -2210,6 +2221,254 @@ def test_next_observation_honors_priorities_and_known_knots() -> None:
     assert maximum.status == "established"
     assert maximum.maximum_standard_uncertainty_c == pytest.approx(2.0)
     assert maximum.locations[0].temperature_c == 1.0
+
+
+def _exact_interpolation_objective(runs: Sequence[CalibrationRun]) -> Fraction:
+    """Integrate the independent Lagrange prediction variance on [0, 1]."""
+    precision: dict[Fraction, Fraction] = {}
+    for run in runs:
+        t = Fraction(run.temperature_c)
+        precision[t] = (
+            precision.get(t, Fraction(0))
+            + 1 / Fraction(run.standard_uncertainty_ohms) ** 2
+        )
+    total = Fraction(0)
+    for x, weight in precision.items():
+        coefficients = [Fraction(1)]
+        for y in precision:
+            if y == x:
+                continue
+            # Multiply by (T - y) / (x - y) in ascending powers of T.
+            coefficients = [
+                (lower - y * current) / (x - y)
+                for lower, current in zip(
+                    [Fraction(0), *coefficients],
+                    [*coefficients, Fraction(0)],
+                    strict=True,
+                )
+            ]
+        total += (
+            sum(
+                a * b / (i + j + 1)
+                for i, a in enumerate(coefficients)
+                for j, b in enumerate(coefficients)
+            )
+            / weight
+        )
+    return total
+
+
+def _concentrated_request(
+    degree: int, upper: int, weight: float = 1.0
+) -> PolynomialDesignRequest:
+    return PolynomialDesignRequest(
+        degree=degree,
+        candidates=tuple(CalibrationRun(t, 0.01) for t in (upper, upper + 1)),
+        repeat_policy="distinct_only",
+        fitted_minimum_temperature_c=0,
+        fitted_maximum_temperature_c=upper,
+        nominal_minimum_temperature_c=0,
+        nominal_maximum_temperature_c=upper + 1,
+        priority_intervals=(
+            OperatingPriorityInterval(0, 1, weight),
+            OperatingPriorityInterval(1, upper, 0),
+        ),
+    )
+
+
+@pytest.mark.parametrize(("degree", "upper"), [(12, 26), (8, 34), (5, 72)])
+def test_concentrated_priority_ranking_matches_exact_interpolation(
+    degree: int, upper: int
+) -> None:
+    existing = tuple(CalibrationRun(t, 0.01) for t in range(degree))
+    request = _concentrated_request(degree, upper)
+    expected = {
+        candidate: _exact_interpolation_objective((*existing, candidate))
+        for candidate in request.candidates
+    }
+    assert expected[request.candidates[1]] < expected[request.candidates[0]]
+    model = TabulatedRTDModel(
+        points=(
+            TabulatedRTDPoint(temperature_c=0, resistance_ohms=100),
+            TabulatedRTDPoint(temperature_c=200, resistance_ohms=300),
+        )
+    )
+    scores = []
+    for weight in (1, 3):
+        plan = plan_next_observation(
+            model, _concentrated_request(degree, upper, weight), existing_runs=existing
+        )
+        assert plan.best_candidates == (request.candidates[1],)
+        assert plan.evidence.moment.priority_normalization_c == weight
+        for comparison in plan.evidence.comparisons:
+            trace = comparison.augmented.trace
+            assert trace is not None
+            reference = float(expected[comparison.candidate])
+            assert trace.trace_method == "qr_kronrod_squared_norm"
+            assert trace.audit_method == "qr_gauss_squared_norm"
+            assert trace.factor_audit_allowance_c2 is not None
+            assert trace.audit_difference_c2 <= trace.factor_audit_allowance_c2
+            assert trace.audit_objective_variance_c2 == pytest.approx(
+                reference, rel=5e-7, abs=0
+            )
+            assert trace.objective_variance_c2 == pytest.approx(
+                reference, rel=5e-7, abs=0
+            )
+            assert trace.weighted_rms_standard_uncertainty_c == math.sqrt(
+                trace.objective_variance_c2
+            )
+        scores.append(plan.evidence.comparisons)
+    assert scores[0] == scores[1]
+
+
+@pytest.mark.parametrize("upper", [26, 27])
+def test_covariance_recentered_near_end_of_observed_span(upper: int) -> None:
+    # On a fitted interval of [0, 1] the trace terms have modest size, but
+    # transforming C_scaled to 0.5 °C can itself wipe out the intercept variance.
+    runs = tuple(CalibrationRun(t, 0.01) for t in (*range(12), upper))
+    request = replace(
+        _concentrated_request(12, upper),
+        candidates=runs,
+        fitted_maximum_temperature_c=1,
+        priority_intervals=(OperatingPriorityInterval(0, 1, 1),),
+    )
+    model = TabulatedRTDModel(
+        points=(
+            TabulatedRTDPoint(temperature_c=0, resistance_ohms=100),
+            TabulatedRTDPoint(temperature_c=200, resistance_ohms=300),
+        )
+    )
+    plan = plan_complete_design(model, request, run_count=len(runs))
+    score = plan.evidence.selected.score
+    with localcontext() as context:
+        context.prec = 160
+        covariance, objective = _decimal_degree_12_reference(
+            score.run_temperatures_c,
+            score.standard_uncertainties_ohms,
+            reference_temperature_c=0.5,
+            operating_half_range_c=0.5,
+        )
+    for i, row in enumerate(score.covariance.covariance_matrix):
+        assert row[i] == pytest.approx(float(covariance[i][i]), rel=5e-7, abs=0)
+    assert score.trace.trace_method == "qr_kronrod_squared_norm"
+    assert _relative_objective_error(plan.objective_variance_c2, objective) < 5e-7
+    assert plan.full_range_maximum.status == "established"
+
+
+def test_factorized_score_with_multiple_weighted_sensitivity_intervals() -> None:
+    # On [0, 0.5] the slope is 2 Ω/°C, then 1 Ω/°C. Densities 4 and 1
+    # make w*s² constant despite the knot. The normalization is 2.5.
+    model = TabulatedRTDModel(
+        points=(
+            TabulatedRTDPoint(temperature_c=0, resistance_ohms=100),
+            TabulatedRTDPoint(temperature_c=0.5, resistance_ohms=101),
+            TabulatedRTDPoint(temperature_c=35, resistance_ohms=135.5),
+        )
+    )
+    runs = tuple(CalibrationRun(t, 0.01) for t in (*range(8), 34))
+    expected = float(_exact_interpolation_objective(runs) * Fraction(2, 5))
+    traces = []
+    for weight in (1, 3, 1e-200, 1e200):
+        request = replace(
+            _concentrated_request(8, 34),
+            candidates=runs,
+            priority_intervals=(
+                OperatingPriorityInterval(0, 0.5, 4 * weight),
+                OperatingPriorityInterval(0.5, 1, weight),
+                OperatingPriorityInterval(1, 34, 0),
+            ),
+        )
+        plan = plan_complete_design(model, request, run_count=9)
+        assert plan.evidence.moment.sensitivity_evaluation_count == 62
+        assert plan.objective_variance_c2 == pytest.approx(expected, rel=5e-7, abs=0)
+        traces.append(plan.evidence.selected.score.trace)
+    assert all(trace == traces[0] for trace in traces)
+
+
+def test_concentrated_priority_complete_and_budget_optima_with_repeats() -> None:
+    # At d+1 distinct temperatures the polynomial through the weighted means
+    # is an interpolant, even with replicates and different uncertainties.
+    runs = tuple(CalibrationRun(t, 0.01 + 0.001 * (t % 3)) for t in (*range(8), 34))
+    request = replace(
+        _concentrated_request(8, 34), candidates=runs, repeat_policy="repeats_allowed"
+    )
+    model = _ConstantSensitivityModel(0.5)
+    profile = plan_run_budget_profile(
+        model, request, minimum_run_count=9, maximum_run_count=10
+    )
+    assert len(model.evaluated_temperatures) == 31
+    assert profile.moment is not None
+    assert profile.moment.factor_reference_temperature_c == 0.5
+    assert profile.moment.reference_temperature_c == 17
+    for row in profile.rows:
+        assert row.plan is not None
+        expected = {
+            tuple(sorted(runs + extra)): _exact_interpolation_objective(runs + extra)
+            / 4
+            for extra in combinations_with_replacement(runs, row.run_count - len(runs))
+        }
+        winner = min(expected, key=expected.__getitem__)
+        assert row.plan.runs == winner
+        assert row.plan.objective_variance_c2 == pytest.approx(
+            float(expected[winner]), rel=5e-7, abs=0
+        )
+        assert row.plan == plan_complete_design(model, request, run_count=row.run_count)
+        assert (
+            row.plan.evidence.selected.score.trace.trace_method
+            == "qr_kronrod_squared_norm"
+        )
+
+
+def test_cancellation_can_make_the_expanded_trace_negative() -> None:
+    runs = tuple(CalibrationRun(t, 0.01) for t in (*range(7), 78))
+    request = replace(_concentrated_request(7, 78), candidates=runs)
+    plan = plan_complete_design(_ConstantSensitivityModel(1), request, run_count=8)
+    trace = plan.evidence.selected.score.trace
+    assert trace.expanded_trace_c2 is not None and trace.expanded_trace_c2 < 0
+    assert trace.objective_variance_c2 == pytest.approx(
+        float(_exact_interpolation_objective(runs)), rel=5e-7, abs=0
+    )
+
+
+def test_cancellation_requires_valid_consistent_frozen_factors() -> None:
+    request = _concentrated_request(8, 34)
+    model = _ConstantSensitivityModel(1)
+    plan = plan_next_observation(
+        model, request, existing_runs=tuple(CalibrationRun(t, 0.01) for t in range(8))
+    )
+    score = plan.evidence.selected.score
+    moment = plan.evidence.moment
+    model.sensitivity_celsius_per_ohm = 2
+    assert (
+        _sensitivity_weighted_trace_objective(score.covariance, moment) == score.trace
+    )
+    assert len(model.evaluated_temperatures) == 31
+    with pytest.raises(RTDExperimentDesignError, match="complete QR"):
+        _sensitivity_weighted_trace_objective(
+            replace(score.covariance, scaled_qr_upper=()), moment
+        )
+    for scale, message in (
+        (2.0, "disagree"),
+        (math.inf, "not finitely"),
+        (0.0, "underflowed"),
+    ):
+        corrupted = tuple(tuple(x * scale for x in row) for row in moment.gauss_factor)
+        with pytest.raises(RTDExperimentDesignError, match=message):
+            _sensitivity_weighted_trace_objective(
+                score.covariance, replace(moment, gauss_factor=corrupted)
+            )
+
+
+def test_priority_rescaling_cannot_silently_drop_positive_mass() -> None:
+    with pytest.raises(RTDExperimentDesignError, match="density underflowed"):
+        _unit_range_plan(
+            [CalibrationRun(-1, 1)],
+            [CalibrationRun(1, 1)],
+            priorities=(
+                OperatingPriorityInterval(-1, 0, 1e-300),
+                OperatingPriorityInterval(0, 1, 1e200),
+            ),
+        )
 
 
 def test_next_observation_high_degree_against_decimal_enumeration() -> None:

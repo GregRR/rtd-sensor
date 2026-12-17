@@ -113,11 +113,19 @@ fit and its residuals with the observed resistances.
 - Use `distinct_only` when a new run must visit a new temperature. Historical
   repeats still contribute individually.
 - To prioritize 20–40 °C twice as much per degree, use consecutive intervals
-  [0, 20], [20, 40] and [40, 100] with densities 1, 2 and 1. A zero-density
-  region still requires coverage and contributes to the maximum diagnostic.
+  [0, 20], [20, 40] and [40, 100] with densities 1, 2 and 1. Densities
+  3, 6 and 3 give the same result because the planner normalizes their
+  common scale. A zero-density region still requires coverage and contributes
+  to the maximum diagnostic.
 - Each operation takes a separate nominal model. A request freezes inputs,
   and each result freezes the model-derived numerical evidence at call time.
   Keep the nominal model consistent when comparing separate calls.
+
+When priority is concentrated near one end of the range, large terms in
+the prediction variance can nearly cancel. Use the plan's
+`objective_variance_c2` for comparisons. The [numerical audit](../../api/experiment-design.md#interpreting-the-numerical-audit)
+explains why summing products from the displayed matrices can give a
+different answer.
 
 ### I-optimal versus V-optimal terminology
 

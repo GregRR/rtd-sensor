@@ -1856,14 +1856,90 @@ tau_J = 8 * n_terms * ulp(absolute_sum)    if absolute_sum > 0
 tau_J = 0                                  otherwise
 ```
 
-The implementation should compute ``J_T`` through one canonical deterministic trace
-helper. Re-evaluating that helper over the exact same frozen binary64 matrices is
-expected to be bit-identical, so a runtime check of that exact path should require
-exact equality. ``tau_J`` is retained only for an audit/invariant path that evaluates
-the mathematically identical trace with a deliberately different deterministic
-accumulation order or representation. It is not permission for two checks to use
-different covariance or moment inputs, and it is not a tolerance for basis-
-transformation or quadrature error.
+All planners use the same deterministic trace helper. It compares a row-major
+``fsum`` with a row-blocked sum of the same products using ``tau_J``. This
+checks accumulation only. A small difference can coexist with large errors
+in both sums when covariance re-centering or the moment entries have already
+lost significant digits.
+
+##### Cancellation and factorized prediction variance
+
+For example, consider a degree-12 fit on [0, 26] °C with runs at 0 through
+11 °C, independent ``u(R) = 0.01 Ω``, unit sensitivity and uniform priority
+on [0, 1] °C only. Both candidates pass the Householder condition limit.
+Exact integration of the squared Lagrange basis functions gives approximately
+0.02608677 °C² at 26 °C and 0.02565859 °C² at 27 °C. Expanding the trace in
+binary64 can reverse that ordering. The regression tests also cover a
+degree-eight reversal after multiplying every priority density by three.
+
+For the expanded trace ``J_e``, the planner screens for loss of roughly half
+the binary64 significant digits. Let ``A`` transform scaled coefficients to
+the fitted midpoint, ``σ_j = sqrt(C_scaled[j,j])`` and ``ε`` be binary64
+machine epsilon. With ``E`` the normalized moment error estimates, compute
+
+```text
+b_i = sum_j |A_ij| σ_j
+S = (sum_i b_i sqrt(M_ii))²
+D = sum_ij |C_theta[i,j]| E_ji
+```
+
+The covariance inequality ``|C_ij| <= sqrt(C_ii C_jj)`` applies to both
+positive semidefinite matrices. The planner first checks each diagonal
+``v_i`` of the expanded covariance ``A C_scaled A^T``. If any ``v_i <= 0``
+or ``8 n_terms ε b_i² > sqrt(ε) v_i``, recompute the whole covariance
+as the Gram matrix of the rows of ``u_min A R^-1`` using triangular solves.
+This protects the frozen coefficient variances when the planning midpoint
+is near the edge of the observed span. A trace-only check could miss the
+damage. Tests compare the re-centered diagonals for a fitted interval of
+[0, 1] °C and observed spans of 26 and 27 °C with a 160-digit reference.
+
+Applying the inequality before re-centering gives ``S`` as a scale for the
+absolute products even when the transformation itself cancels. Use the
+factorized objective for a nonpositive or subnormal expanded trace or when
+
+```text
+max(tau_J, 8 n_terms ε S) + D > sqrt(ε) J_e.
+```
+
+This is a conservative numerical screen chosen by the project. It neither
+bounds all QR errors nor compares two designs. A nonfinite expanded
+calculation still fails explicitly.
+
+For each accepted quadrature leaf, form a row for each positive node weight
+``λ`` (including the interval half-width) from the already sampled sensitivity.
+Use powers ``ψ`` centered on the midpoint of the span of positive-priority
+intervals. This avoids expanding a narrow operating region far from its
+center. Givens rotations compress these rows into an upper-triangular factor
+``F`` for each of the Kronrod and embedded Gauss rules.
+
+```text
+row(T) = sqrt(λ w(T) s(T)² / W) ψ(T)^T
+F^T F = sum_nodes row(T)^T row(T)
+```
+
+Let ``B`` map coefficients from the candidate's scaled coordinate to this
+factor coordinate, and ``R`` be its original normalized weighted Householder
+factor. In that coordinate the covariance is
+``u_min² B R^-1 R^-T B^T``. The cyclic trace identity gives
+
+```text
+J_T = u_min² ||F B R^-1||_F².
+```
+
+Solve ``R^T y = (F B)[i,:]^T`` for each row and sum ``(u_min y_j)²``.
+This uses matched bases and positive contributions without factoring an
+already rounded moment matrix. Each rule stores only a square factor of
+order ``d+1``. No candidate needs new sensitivity calls. The fixed-midpoint
+covariance and moment remain available alongside the original QR factor,
+uncertainty scale, coefficient bounds and both quadrature factors.
+
+The Kronrod result determines ranking on this path. The embedded Gauss
+estimate must agree within ``1e-6`` times the larger score, based on the
+existing ``5e-7`` per-score regression envelope. The estimates share the
+candidate QR and some quadrature nodes, so agreement cannot certify absolute
+accuracy. Missing factors, unrepresentable scores or a failed audit stop
+planning. The expanded trace remains diagnostic evidence. Neither this check
+nor the separate budget audit changes the exact binary64 tie rule.
 
 The stronger direct-integral-versus-trace comparison is therefore a test-suite
 requirement. Its acceptance budget includes the scalar quadrature error estimate,
@@ -2034,9 +2110,13 @@ W = sum_k weight_k * interval_width_k
 ```
 
 is evaluated directly from the piecewise-constant priority partition using
-``math.fsum``. Quadrature constructs the unnormalized numerator matrix first; both
-that matrix and its estimated error are divided by the exactly specified ``W`` to
-obtain ``M_T`` and its normalized error evidence.
+``math.fsum`` and retained with the original densities. Before quadrature,
+divide every density by the maximum density, then compute the matching
+scaled normalization. This common factor cancels between numerator and
+denominator. Identical density ratios now give identical integrands before
+rounding. A positive density that would round to zero fails explicitly.
+Both the integrated matrix and its error estimates use the same scaled
+normalization.
 
 The integrator has a finite deterministic implementation resource guard. Failure to
 meet the fixed numerical target within that budget is a planning failure. The
@@ -2232,9 +2312,9 @@ uniform. Every eligible design in these cases passed the numerical checks.
 
 | Policy | M | N | Degree | Raw | Eligible | 3.11.18 | 3.12.16 | 3.13.18 | 3.14.10 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| ``distinct_only`` | 20 | 8 | 3 | 125,970 | 18,564 | 1.174 | 1.122 | 1.203 | 1.134 |
-| ``repeats_allowed`` | 8 | 12 | 3 | 50,388 | 19,107 | 1.322 | 1.177 | 1.348 | 1.260 |
-| ``repeats_allowed`` | 19 | 13 | 12 | 206,253,075 | 12,376 | 19.717 | 18.518 | 19.043 | 18.528 |
+| ``distinct_only`` | 20 | 8 | 3 | 125,970 | 18,564 | 1.289 | 1.146 | 1.192 | 1.271 |
+| ``repeats_allowed`` | 8 | 12 | 3 | 50,388 | 19,107 | 1.445 | 1.328 | 1.324 | 1.423 |
+| ``repeats_allowed`` | 19 | 13 | 12 | 206,253,075 | 12,376 | 21.680 | 18.934 | 19.621 | 21.184 |
 
 Run ``uv run --locked --python 3.14 python benchmarks/complete_design.py``
 from the repository root, substituting each supported version to repeat the
@@ -2327,6 +2407,9 @@ coverage includes at least:
   invariant allowance rather than an optimization-tie threshold;
 - priority-partition splitting invariance when adjacent pieces have the same weight;
 - invariance to common positive rescaling of all priority weights;
+- exact rational interpolation references for concentrated priorities,
+  unequal uncertainties and repeated observations, with explicit failure
+  when the factorized Gauss and Kronrod estimates disagree;
 - deterministic quadrature repeatability and structural breakpoint splitting;
 - finite/positive sensitivity failures and forced quadrature non-convergence;
 - matrix symmetry and expected positive-semidefinite behavior within documented
