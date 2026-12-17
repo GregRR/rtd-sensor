@@ -71,6 +71,7 @@ nav = [
   { "RTD Playground" = [
     { "Playground home" = "playground/index.md" },
     { "1. Your first Pt100 experiment" = "experiments/first-pt100-experiment.md" },
+    { "Can you tell these RTDs apart?" = "experiments/compare-curves.md" },
   ] },
   { "Advanced" = [
     { "Advanced home" = "advanced/index.md" },

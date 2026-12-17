@@ -253,7 +253,13 @@ You have now made your first virtual Pt100 measurement and discovered that:
 
 And you did all of it without owning a sensor.
 
-## Next experiment
+## Try another experiment
+
+What if several RTDs have the same resistance at 0 °C?
+[Can you tell these RTDs apart?](compare-curves.md) explores that question
+using three 1000 Ω models.
+
+## Coming up
 
 A table hints at the shape of the Pt100 relationship. A graph makes it much
 easier to see.

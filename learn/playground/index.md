@@ -69,6 +69,10 @@ relationship without owning a sensor.
 [Start your first Pt100 experiment](../experiments/first-pt100-experiment.md)
 { .md-button .md-button--primary }
 
-More beginner-to-intermediate exercises will be added later. For now, the
-Playground intentionally stops after the first experiment while the complete
-user documentation is built out.
+### Can you tell these RTDs apart?
+
+Three models predict 1000 Ω at 0 °C. Try a second point, change the allowed
+difference and find out why even one remaining match can be misleading.
+
+[Try the curve comparison experiment](../experiments/compare-curves.md)
+{ .md-button .md-button--primary }

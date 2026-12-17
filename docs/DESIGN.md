@@ -2477,6 +2477,15 @@ replacement history, or calibration-certificate association. Downstream inventor
 and control systems may retain those identities alongside a portable model
 definition without moving them into the core scientific model.
 
+### Characteristic comparison research
+
+The [Playground study](CHARACTERISTIC_COMPARISON.md) compares paired
+observations with explicitly named fixed catalog models. Its counterexamples
+show why a resistance scale and a normalized characteristic must remain
+separate concepts. The experiment retains signed residuals, ambiguous
+outcomes and range failures. It leaves the model protocol, catalog, selection
+rules and public package API unchanged pending the 0.9.0 promotion decision.
+
 ### Generic polynomial characteristics
 
 `rtd_sensor.models.PolynomialRTDModel` provides the first material-neutral public characteristic model. For `x = T - Tref`, it represents:

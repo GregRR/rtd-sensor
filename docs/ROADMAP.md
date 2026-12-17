@@ -221,6 +221,11 @@ or explicitly deferred before the 1.0 compatibility commitment.
 
 #### Characteristic compatibility and identifiability promotion gate
 
+The [promotion study](CHARACTERISTIC_COMPARISON.md) records the validation
+cases, uncertainty analysis and a recommendation for discussion. The
+[Playground experiment](../learn/experiments/compare-curves.md) compares
+fixed nominal models. The decision about public scope remains open.
+
 Research and Playground prototyping for characteristic compatibility may proceed
 before the 0.9 feature/API scope is frozen. Evaluate whether
 a bounded public capability for comparing observed `(temperature, resistance)` data

@@ -261,6 +261,25 @@ sensor characteristics and how should the correct characteristic be selected?*
 "Ni1000" can refer to materially different 6180 ppm/K and 5000 ppm/K
 characteristics and therefore cannot safely identify a curve by R0 alone.
 
+## Characteristic comparison research
+
+Joint Committee for Guides in Metrology. (2012). *International vocabulary
+of metrology*, 3rd edition, entry 2.47, Metrological compatibility of
+measurement results. https://jcgm.bipm.org/vim/en/2.47.html
+
+**Project use:** Distinguish the Playground's caller-chosen absolute residual
+limit from a metrological comparison of measurement results that accounts
+for uncertainty of their difference and correlation.
+
+Taylor & Kuyatt (1994), [NIST TN 1297, Appendix A](https://www.nist.gov/pml/nist-technical-note-1297/nist-tn-1297-appendix-law-propagation-uncertainty).
+
+**Project use:** First-order propagation for the research example with
+uncertain reference temperature. The [comparison study](CHARACTERISTIC_COMPARISON.md)
+uses the independently published 50 °C rows of the Italcoppie, E+E and TE
+tables cited above. Schneider Electric FAQ FA282624 documents the practical
+need to distinguish the two nickel configurations. The maximum-residual
+rule and example limits are project choices.
+
 ## Calibration, self-heating, stability, and experiment-design research
 
 ASTM International. (2020). *Standard specification for industrial platinum

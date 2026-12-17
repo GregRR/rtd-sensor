@@ -64,6 +64,9 @@ released into the public domain.
 
 ## Where the RTD Playground goes
 
+Try the optional [curve comparison experiment](experiments/compare-curves.md)
+to see why three different RTD models can agree at one temperature.
+
 The beginner-to-intermediate exercises will gradually move from software-only
 exploration to real hardware:
 
