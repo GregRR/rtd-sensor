@@ -54,9 +54,11 @@ target.
 
 ## Released artifacts matter
 
-Conformance files are generated deterministically and checked as part of the
-project's release process. Consumers should tie validation to a known released
-contract/artifact set rather than to a random working-tree snapshot.
+Each release checks the manifest and the files against the expected
+inventory for that release. A bundle can have matching checksums for every
+listed file and still lack a required schema. When vendoring a bundle,
+check its contents against the layout at the corresponding release tag
+and verify the listed sizes and checksums.
 
 ## Exact files
 

@@ -22,7 +22,7 @@ _BUNDLE_PREFIX = "rtd-sensor-conformance"
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 
 
-_MANIFEST_FILENAME = "manifest.json"
+_MANIFEST_FILENAME = _conformance_artifacts._MANIFEST_FILENAME
 _MANIFEST_KEYS = frozenset(
     {
         "artifact_type",
@@ -167,7 +167,8 @@ def _verify_release_tree(conformance_dir: Path) -> _VerifiedReleaseTree:
         payloads.append((relative_path, content))
 
     required_paths = _conformance_artifacts.release_payload_paths()
-    for relative_path in sorted(required_paths - seen_paths):
+    unlisted_required = required_paths - seen_paths
+    for relative_path in sorted(unlisted_required):
         errors.append(f"manifest does not list required file: {relative_path}")
     for relative_path in sorted(seen_paths - required_paths):
         errors.append(f"manifest lists unexpected file: {relative_path}")
@@ -178,6 +179,10 @@ def _verify_release_tree(conformance_dir: Path) -> _VerifiedReleaseTree:
     except (OSError, ValueError) as exc:
         errors.append(f"release tree cannot be scanned safely: {exc}")
     else:
+        # Reading each listed file above already reports missing files. Check
+        # the remaining required paths even if the manifest omitted them too.
+        for relative_path in sorted(unlisted_required - tree_paths):
+            errors.append(f"release tree is missing required file: {relative_path}")
         for relative_path in sorted(tree_paths - seen_paths):
             errors.append(f"release tree contains unlisted file: {relative_path}")
 

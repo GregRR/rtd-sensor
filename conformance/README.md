@@ -49,6 +49,11 @@ itself. The manifest records `contract_status: "stable"`; conformance contract v
 completed its acceptance/schema-freeze review and is governed by the versioning
 rules in `docs/CONFORMANCE.md`.
 
+Generation checks the required schemas and example in the repository
+against the v1 inventory before writing. It can restore missing catalogs,
+vectors and the manifest. Restore missing static files from source control.
+Unexpected JSON files also fail the inventory check.
+
 Verify the committed release tree without building an archive with:
 
 ```bash

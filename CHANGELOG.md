@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+* Conformance generation and release verification now check the required v1 files independently of the checkout contents. A missing schema or example blocks release even when its manifest entry is also missing.
 * Exhaustive calibration planning now checks observation rows before integration or search. Each budget allows up to 400,000 rows across eligible designs. Profiles allow up to 1,000,000 rows across searchable budgets. Limit errors identify the resource, count and ceiling.
 * Calibration planners now treat model subclasses as third-party models. They use the supplied sensitivity for scoring and report `not_established` for the maximum. All planners reject an established maximum materially below the weighted RMS uncertainty.
 * Calibration planners now use QR-based prediction variances when cancellation can distort design rankings. This corrects recommendations for concentrated operating priorities and prevents a common priority scale from changing scores when the normalized weights are identical.

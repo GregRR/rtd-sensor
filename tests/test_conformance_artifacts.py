@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from shutil import copytree
 from typing import Any
 
 import pytest
@@ -400,3 +401,46 @@ def test_stale_generated_artifacts_detects_missing_and_modified_files(
 def test_render_json_rejects_nonfinite_numbers() -> None:
     with pytest.raises(ValueError):
         _conformance_artifacts.render_json({"value": float("nan")})
+
+
+@pytest.mark.parametrize(
+    ("path", "remove"),
+    [
+        ("vectors/tabulated-temperature-to-resistance.json", True),
+        ("vectors/unknown.json", False),
+        ("schemas/vector-set.schema.json", False),
+        ("manifest.json", False),
+    ],
+)
+def test_manifest_requires_exact_generated_inventory(path: str, remove: bool) -> None:
+    payload = _conformance_artifacts._generated_payload_artifacts(
+        rtd_sensor_version="1.2.3"
+    )
+    if remove:
+        del payload[path]
+    else:
+        payload[path] = "{}\n"
+    with pytest.raises(ValueError) as caught:
+        _conformance_artifacts.build_release_manifest(
+            rtd_sensor_version="1.2.3", payload_artifacts=payload
+        )
+    assert path in str(caught.value)
+
+
+def test_regeneration_restores_missing_generated_payload_and_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = copytree(_CONFORMANCE_DIR, tmp_path / "tree")
+    monkeypatch.setattr(
+        _conformance_artifacts, "_repository_conformance_dir", lambda: tree
+    )
+    missing = "vectors/tabulated-temperature-to-resistance.json"
+    for path in (missing, "manifest.json"):
+        (tree / path).unlink()
+    assert set(_conformance_artifacts.stale_generated_artifacts(tree)) == {
+        missing,
+        "manifest.json",
+    }
+    _conformance_artifacts.write_generated_artifacts(tree)
+    for path in (missing, "manifest.json"):
+        assert (tree / path).read_bytes() == (_CONFORMANCE_DIR / path).read_bytes()

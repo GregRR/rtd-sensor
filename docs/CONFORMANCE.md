@@ -770,6 +770,11 @@ SHA-256 plus byte size for every schema, catalog, example, and vector file in
 the release bundle except the manifest itself. The current manifest records
 `contract_status: "stable"`.
 
+The manifest must list exactly the JSON payloads in the v1 layout above,
+excluding itself. The release tools check these paths against a fixed
+inventory of schemas, examples, catalogs and vectors. Removing a required
+file and its manifest entry together still fails verification.
+
 The deterministic release ZIP contains exactly the manifest and the files it
 names. A SHA-256 sidecar covers the ZIP itself. This gives downstream projects a
 versioned artifact they can vendor or archive while keeping the normative prose

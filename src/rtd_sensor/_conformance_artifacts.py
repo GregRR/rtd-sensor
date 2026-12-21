@@ -1208,6 +1208,22 @@ def _repository_conformance_dir() -> Path:
     return Path(__file__).resolve().parents[2] / "conformance" / "v1"
 
 
+# The v1 layout in docs/CONFORMANCE.md defines the required paths. Discovery
+# alone would silently adopt stray files or drop a missing schema on regeneration.
+_STATIC_PAYLOAD_FILENAMES = frozenset(
+    {
+        "examples/example-conformance-claim.json",
+        "schemas/characteristic-catalog.schema.json",
+        "schemas/conformance-claim.schema.json",
+        "schemas/conformance-manifest.schema.json",
+        "schemas/model-catalog.schema.json",
+        "schemas/model-fixture-catalog.schema.json",
+        "schemas/tabulated-fixture-catalog.schema.json",
+        "schemas/vector-set.schema.json",
+    }
+)
+
+
 def _generated_payload_filenames() -> frozenset[str]:
     """Return release-relative paths of generated payloads (excluding the manifest)."""
     return frozenset(
@@ -1269,21 +1285,31 @@ def _release_tree_json_paths(root: Path) -> tuple[str, ...]:
     return tuple(paths)
 
 
+def _require_payload_paths(
+    kind: str, expected: frozenset[str], actual: frozenset[str]
+) -> None:
+    """Reject omissions and additions before the manifest can legitimize them."""
+    if expected == actual:
+        return
+    missing = [f"missing {kind} file: {path}" for path in sorted(expected - actual)]
+    extra = [f"unexpected {kind} file: {path}" for path in sorted(actual - expected)]
+    raise ValueError("; ".join(missing + extra))
+
+
 def _static_release_json_artifacts() -> dict[str, str]:
-    """Return committed non-generated JSON files included in a release bundle."""
+    """Read only the required static inputs, allowing generated files to be rebuilt."""
     root = _repository_conformance_dir()
-    generated_names = _generated_payload_filenames()
-    artifacts: dict[str, str] = {}
-    for relative_path in _release_tree_json_paths(root):
-        if relative_path in generated_names:
-            continue
-        artifacts[relative_path] = (root / relative_path).read_text(encoding="utf-8")
-    return artifacts
+    static = frozenset(_release_tree_json_paths(root)) - _generated_payload_filenames()
+    _require_payload_paths("static", _STATIC_PAYLOAD_FILENAMES, static)
+    return {
+        path: (root / path).read_text(encoding="utf-8")
+        for path in sorted(_STATIC_PAYLOAD_FILENAMES)
+    }
 
 
 def release_payload_paths() -> frozenset[str]:
-    """Return the canonical set of release payload paths the manifest must list."""
-    return _generated_payload_filenames() | frozenset(_static_release_json_artifacts())
+    """Return the required v1 payload paths independently of any checkout."""
+    return _generated_payload_filenames() | _STATIC_PAYLOAD_FILENAMES
 
 
 def _manifest_file_entry(path: str, content: str) -> dict[str, object]:
@@ -1306,6 +1332,9 @@ def build_release_manifest(
         payload_artifacts
         if payload_artifacts is not None
         else _generated_payload_artifacts(rtd_sensor_version=producer_version)
+    )
+    _require_payload_paths(
+        "generated", _generated_payload_filenames(), frozenset(payload)
     )
     release_files = {**_static_release_json_artifacts(), **payload}
     return {
@@ -1396,14 +1425,17 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the conformance artifact generator command-line interface."""
     arguments = _parser().parse_args(argv)
-    if arguments.check:
-        stale = stale_generated_artifacts(arguments.output_dir)
-        if stale:
-            print("Conformance artifacts are stale: " + ", ".join(stale))
-            return 1
-        return 0
-
-    write_generated_artifacts(arguments.output_dir)
+    try:
+        if arguments.check:
+            stale = stale_generated_artifacts(arguments.output_dir)
+            if stale:
+                print("Conformance artifacts are stale: " + ", ".join(stale))
+                return 1
+        else:
+            write_generated_artifacts(arguments.output_dir)
+    except (OSError, ValueError) as exc:
+        print(f"Conformance artifact error: {exc}")
+        return 1
     return 0
 
 

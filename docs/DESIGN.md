@@ -2846,6 +2846,30 @@ Acquisition status must also remain separate from RTD conversion status. Hardwar
 
 The stable conformance contract is the authority for reproducing `rtd-sensor` behavior outside Python. A separate MCU-specific scientific definition system should not be created. A constrained implementation may claim only the model, operation, and numerical profiles that it actually supports, and a nominal Pt100 resistance-to-temperature implementation can already begin from the 0.5.1 conformance foundation.
 
+#### Release inventory and integrity
+
+The [v1 contract](CONFORMANCE.md#release-bundle-and-stability) defines
+which files a release must contain. A matching manifest and directory can
+both omit the same file. For example, if the tabulated fixture schema is
+deleted before the manifest is regenerated, every remaining digest can
+still match. Completeness therefore needs an independent inventory.
+
+`_conformance_artifacts.py` declares the required paths for seven schemas
+and one example alongside the generated inventory of four catalogs and
+twelve vector sets. The inventories are disjoint. The manifest excludes
+itself. Generation checks the static inputs on disk and the generated
+outputs in memory against their respective inventories before writing.
+This lets regeneration restore missing generated files while rejecting
+missing static inputs and unexpected JSON, including obsolete vectors.
+
+The release verifier uses the union of those inventories without reading
+a reference checkout. It compares manifest entries with the required paths,
+checks the listed files in the supplied tree and detects unlisted JSON.
+The ZIP contains the manifest and the verified bytes for all 24 payloads.
+Schema validation and scientific consistency checks remain separate.
+
+#### Numerical profiles for constrained implementations
+
 For 0.6.0, constrained-precision support has been extended deliberately only to
 characterized reference resistance using the already supported IEC 60751 PT-385
 characteristic. The published characterized-R0 fixtures use the same empirically

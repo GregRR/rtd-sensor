@@ -39,6 +39,11 @@ Review every authoritative or duplicated version/identity location:
       author metadata, and build configuration are current.
 - [ ] Repository searches for the previous version have been investigated.
 
+When the conformance file set changes, update the v1 layout in
+`docs/CONFORMANCE.md` and the corresponding static or generated inventory
+in `src/rtd_sensor/_conformance_artifacts.py`. Review any unexpected JSON
+before regenerating. A missing required schema or example must be restored.
+
 After changing `project.version`, regenerate the version-bearing conformance
 artifacts:
 

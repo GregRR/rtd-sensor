@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from shutil import copytree
 from typing import Any
 from zipfile import ZipFile
 
@@ -24,6 +25,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _CONFORMANCE_DIR = _REPO_ROOT / "conformance" / "v1"
 _SCHEMA_DIR = _CONFORMANCE_DIR / "schemas"
 _EXAMPLE_DIR = _CONFORMANCE_DIR / "examples"
+_STATIC_PATHS = frozenset(
+    path.relative_to(_CONFORMANCE_DIR).as_posix()
+    for directory in (_SCHEMA_DIR, _EXAMPLE_DIR)
+    for path in directory.glob("*.json")
+)
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -55,7 +61,14 @@ def test_release_manifest_covers_static_and_generated_machine_readable_files() -
         for path in _CONFORMANCE_DIR.rglob("*.json")
         if path.name != "manifest.json"
     }
-    assert manifest_paths == actual_paths
+    assert (
+        manifest_paths == actual_paths == _conformance_artifacts.release_payload_paths()
+    )
+    generated = _conformance_artifacts._generated_payload_filenames()
+    assert len(_STATIC_PATHS) == 8
+    assert len(generated) == 16
+    assert generated.isdisjoint(_STATIC_PATHS)
+    assert generated | _STATIC_PATHS == actual_paths
     assert _conformance_release.release_tree_errors(_CONFORMANCE_DIR) == ()
 
 
@@ -205,18 +218,13 @@ def test_binary32_fixture_claim_schema_matches_characterized_fixture_ids() -> No
 
 
 def _write_valid_release_tree(directory: Path) -> None:
-    _conformance_artifacts.write_generated_artifacts(directory)
-    for (
-        relative_path,
-        content,
-    ) in _conformance_artifacts._static_release_json_artifacts().items():
-        path = directory / relative_path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8", newline="\n")
+    copytree(_CONFORMANCE_DIR, directory, dirs_exist_ok=True)
 
 
 def _rewrite_manifest(directory: Path, manifest: dict[str, Any]) -> None:
-    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (directory / "manifest.json").write_text(
+        _conformance_artifacts.render_json(manifest), encoding="utf-8", newline="\n"
+    )
 
 
 def _manifest_entry(path: str, content: bytes) -> dict[str, object]:
@@ -278,13 +286,81 @@ def test_release_tree_rejects_symlinked_manifest(tmp_path: Path) -> None:
     assert "symlink" in errors[0]
 
 
-def test_valid_release_tree_still_verifies(tmp_path: Path) -> None:
-    _write_valid_release_tree(tmp_path)
-    assert _conformance_release.release_tree_errors(tmp_path) == ()
+def test_valid_release_tree_needs_no_reference_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = tmp_path / "tree"
+    _write_valid_release_tree(tree)
+    monkeypatch.setattr(
+        _conformance_artifacts,
+        "_repository_conformance_dir",
+        lambda: tmp_path / "absent",
+    )
+    assert _conformance_release.release_tree_errors(tree) == ()
+    bundle, _ = _conformance_release.build_release_bundle(tree, tmp_path / "out")
+    with ZipFile(bundle) as archive:
+        assert len(archive.namelist()) == 25
 
 
 def _drop_entry(manifest: dict[str, Any], path: str) -> None:
     manifest["files"] = [entry for entry in manifest["files"] if entry["path"] != path]
+
+
+@pytest.mark.parametrize("relative_path", sorted(_STATIC_PATHS))
+def test_missing_static_file_and_matching_manifest_cannot_redefine_release(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    relative_path: str,
+) -> None:
+    tree = tmp_path / "tree"
+    _write_valid_release_tree(tree)
+    # The source checkout itself is incomplete. Simulate the exact manifest
+    # that the old generator produced after the omission.
+    monkeypatch.setattr(
+        _conformance_artifacts, "_repository_conformance_dir", lambda: tree
+    )
+    (tree / relative_path).unlink()
+    manifest = _load_json(tree / "manifest.json")
+    _drop_entry(manifest, relative_path)
+    _rewrite_manifest(tree, manifest)
+    assert relative_path in _conformance_artifacts.release_payload_paths()
+    errors = _conformance_release.release_tree_errors(tree)
+    assert f"manifest does not list required file: {relative_path}" in errors
+    assert f"release tree is missing required file: {relative_path}" in errors
+    assert _conformance_release.main(["--check", "--conformance-dir", str(tree)]) == 1
+    assert relative_path in capsys.readouterr().out
+    _assert_bundle_refused(tree, tmp_path / "out")
+    assert _conformance_artifacts.main(["--check", "--output-dir", str(tree)]) == 1
+    assert relative_path in capsys.readouterr().out
+    # Refuse regeneration before rewriting any existing generated content.
+    (tree / "models.json").write_bytes(b"stale")
+    assert _conformance_artifacts.main(["--output-dir", str(tree)]) == 1
+    assert relative_path in capsys.readouterr().out
+    assert (tree / "models.json").read_bytes() == b"stale"
+
+
+def test_extra_json_cannot_be_adopted_as_static_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tree = tmp_path / "tree"
+    _write_valid_release_tree(tree)
+    monkeypatch.setattr(
+        _conformance_artifacts, "_repository_conformance_dir", lambda: tree
+    )
+    extra = "vectors/obsolete.json"
+    (tree / extra).write_bytes(b"{}\n")
+    manifest = _load_json(tree / "manifest.json")
+    manifest["files"].append(_manifest_entry(extra, b"{}\n"))
+    _rewrite_manifest(tree, manifest)
+    assert extra not in _conformance_artifacts.release_payload_paths()
+    assert (
+        f"manifest lists unexpected file: {extra}"
+        in _conformance_release.release_tree_errors(tree)
+    )
+    _assert_bundle_refused(tree, tmp_path / "out")
+    assert _conformance_artifacts.main(["--output-dir", str(tree)]) == 1
+    assert extra in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
