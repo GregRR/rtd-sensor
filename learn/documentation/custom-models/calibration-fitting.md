@@ -147,13 +147,20 @@ criterion used by this package.
 
 ### Exhaustive search limits
 
-The complete planner searches up to 20,000 eligible designs per budget.
+The complete planner searches up to 20,000 eligible designs and 400,000
+observation rows per budget. Each design uses one row per run.
 It first excludes designs that lack enough distinct temperatures or fail to
 bracket the fitted range. For example, 19 equally spaced candidates including
 both endpoints yield 12,376 eligible designs for a degree-12 fit with 13 runs.
 A twentieth candidate raises the count to 31,824. A budget profile records a
-gap in that case. A single complete search raises a specific error. The
-one-step planner examines each candidate once.
+gap in that case. A single complete search raises `RTDExperimentDesignLimitError`.
+
+Long experiments can reach the row limit with few candidates. With only
+the two endpoints, a linear fit and repeats allowed, 633 runs give 632
+allocations. They require 400,056 rows. A profile also checks the total
+across searchable budgets before starting. If the total exceeds 1,000,000
+rows, request a narrower interval. The one-step planner examines each
+candidate once and has separate resource requirements.
 
 See the [experiment design API](../../api/experiment-design.md) for result
 fields, failure handling and the treatment of gaps and conditioning.

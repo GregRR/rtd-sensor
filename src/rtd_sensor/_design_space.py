@@ -24,6 +24,11 @@ class CompleteDesignSpace:
     raw_count: int
     eligible_count: int
 
+    @property
+    def observation_row_count(self) -> int:
+        """Exact number of rows across eligible designs, including replicates."""
+        return self.eligible_count * self.run_count
+
     def _designs(self) -> Iterator[tuple[tuple[int, ...], int]]:
         """Yield each eligible sorted index tuple and support size exactly once.
 

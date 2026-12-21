@@ -393,7 +393,10 @@ def test_exhaustive_limit_and_no_admissible_design_are_distinguishable() -> None
     with pytest.raises(exceptions.RTDExperimentDesignLimitError) as limited:
         _plan(pt100, candidates, 10)
     assert isinstance(limited.value, exceptions.RTDExperimentDesignError)
-    assert limited.value.space.eligible_count > limited.value.limit
+    assert limited.value.resource == "eligible_designs"
+    assert (
+        limited.value.space.eligible_count == limited.value.count > limited.value.limit
+    )
     assert limited.value.space.raw_count == math.comb(30, 10)
     with pytest.raises(exceptions.RTDNoAdmissibleDesignError) as rejected:
         _plan(pt100, (candidates[0], ed.CalibrationRun(1e-12, 0.01), candidates[-1]), 3)
@@ -451,13 +454,19 @@ def test_public_budget_profile_handles_real_default_limit_gap() -> None:
         maximum_run_count=14,
     )
     assert profile.search_limit == 20_000
+    assert profile.observation_row_limit == 400_000
+    assert profile.profile_observation_row_limit == 1_000_000
+    assert profile.searched_observation_rows == 14 * 18_564
     assert [row.run_count for row in profile.rows] == list(range(9, 15))
     for row in profile.rows[:-1]:
         assert row.status == "search_limit_exceeded"
+        assert row.limit_reason == "eligible_designs"
         assert row.space.eligible_count == math.comb(18, row.run_count - 2)
         assert row.plan is None
     last = profile.rows[-1]
     assert last.plan is not None
+    assert last.limit_reason is None
+    assert last.plan.evidence.observation_row_limit == profile.observation_row_limit
     assert last.space.eligible_count == 18_564
     assert last.plan.evidence.moment is profile.moment
     assert last.objective_reduction_c2 is last.rms_reduction_c is None

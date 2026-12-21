@@ -52,7 +52,7 @@ errors without also catching unrelated hardware exceptions.
 | `InvalidPortableModelDefinitionError` | Portable artifact is malformed, unsupported, or invalid |
 | `RTDFitError` | Calibration fit cannot produce an acceptable model |
 | `RTDExperimentDesignError` | Calibration experiment planning cannot produce a valid design |
-| `RTDExperimentDesignLimitError` | The eligible design count exceeds the exhaustive search limit |
+| `RTDExperimentDesignLimitError` | A complete search exceeds its design or observation-row limit, or a profile exceeds its combined row limit |
 | `RTDNoAdmissibleDesignError` | Every eligible complete design failed the numerical checks |
 | `RTDModelSelectionError` | Conflicting or unsupported model-selection declarations |
 

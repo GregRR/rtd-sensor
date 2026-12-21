@@ -51,7 +51,7 @@ For 0 through 10 °C with spacing 4 °C it returns 0, 4, 8 and 10 °C. Each
 position is calculated from the shortest decimal representations of the
 validated floats and rounded once. The helper rejects grids above 100,001
 candidates and spacings that yield duplicate binary64 temperatures. The
-exhaustive search has its own limit.
+exhaustive search has separate limits.
 
 ### `PolynomialDesignRequest`
 
@@ -104,13 +104,20 @@ recommendations remain available. The maximum has status `not_established`.
 Returns a `CompleteDesignPlan` for exactly `run_count` observations. `runs`
 is a temperature-sorted tuple with replicates adjacent. This order is for
 display. `evidence` is a `CompleteDesignEvidence` with the requested count,
-`space`, `search_limit`, numerical rejection counts, `admissible_count`,
+`space`, `search_limit`, `observation_row_limit`, numerical rejection counts, `admissible_count`,
 `exact_tie_count` and `next_distinct_objective_variance_c2` when available.
 The representative is the lexicographically first exact minimum.
 
-The exhaustive limit is 20,000 **structurally eligible designs per budget**.
-`CompleteDesignSpace` records raw and eligible counts, the run and candidate
-counts, minimum support size and the two endpoint group sizes. QR rejects rank
+Two inclusive limits apply to each budget, in this order.
+
+| Evidence field | Maximum | Quantity in `evidence.space` |
+| --- | ---: | --- |
+| `search_limit` | 20,000 | `eligible_count`, the structurally eligible designs |
+| `observation_row_limit` | 400,000 | `observation_row_count`, equal to `run_count × eligible_count` |
+
+Each replicate contributes a separate row. `CompleteDesignSpace` also
+records the raw design count, run and candidate counts, minimum support
+size and the two endpoint group sizes. QR rejects rank
 loss or a scaled Householder R infinity-norm condition number above `1e10`.
 No heuristic fallback is used.
 
@@ -133,15 +140,23 @@ leave the fitted range incompletely covered.
 ### `plan_run_budget_profile(model, request, *, minimum_run_count, maximum_run_count)`
 
 Returns a `RunBudgetProfile` with the inclusive bounds, request, frozen moment
-when evaluated, search limit, monotonicity allowance and a tuple of `RunBudgetRow`
+when evaluated, search limits, monotonicity allowance and a tuple of `RunBudgetRow`
 values. Both integer bounds must allow identification. For `distinct_only` the
 upper bound cannot exceed the candidate count.
 
 | `row.status` | Evidence |
 | --- | --- |
 | `globally_solved` | `row.plan` holds the independently optimized complete design. |
-| `search_limit_exceeded` | `row.space` gives counts for `row.run_count`. `search_limit_through_run_count` gives the inclusive end of the represented interval. With repeats this covers the remaining budgets. Distinct-only searches resume after gaps. |
+| `search_limit_exceeded` | `row.limit_reason` is `eligible_designs` or `observation_rows`. `row.space` gives counts at the starting budget. `search_limit_through_run_count` gives the inclusive end of the represented interval. With repeats this covers the remaining budgets. Distinct-only searches resume after gaps. |
 | `no_admissible_design` | Every eligible tuple failed QR. The row retains rank and conditioning rejection counts. Later budgets are still considered. |
+
+`profile.search_limit` and `profile.observation_row_limit` apply to each
+budget. Across the profile, `searched_observation_rows` includes every
+eligible design in searched budgets, including QR rejections. Skipped
+budgets contribute zero. If the sum would exceed `profile_observation_row_limit`
+(1,000,000 rows), the request raises `RTDExperimentDesignLimitError` before
+any integration or search. Request a narrower interval to reduce the total.
+Separate calls audit monotonicity only within each returned profile.
 
 `objective_reduction_c2` and `rms_reduction_c` compare the preceding run
 count with the current one only when both are solved. A missing reduction is
@@ -207,8 +222,12 @@ raises `RTDExperimentDesignError`. Neither allowance determines ties.
 
 Invalid scalar inputs and value objects raise `TypeError` or `ValueError`.
 Catch [`exceptions.RTDExperimentDesignError`](exceptions.md) for infeasibility,
-integration failures and numerical audit failures. For a single complete design,
-`RTDExperimentDesignLimitError` carries `space` and `limit`, while
+integration failures and numerical audit failures.
+`RTDExperimentDesignLimitError` carries `resource`, `count`, `limit` and
+`space`. For a single design the resource is `eligible_designs` or
+`observation_rows`. For `profile_observation_rows`, `space` identifies the
+first budget that crossed the limit and `count` is the cumulative number
+of rows through that budget.
 `RTDNoAdmissibleDesignError` carries `space`, `rank_deficient_count` and
 `ill_conditioned_count`. Both inherit from `RTDExperimentDesignError`.
 Exceptions from third-party model calls propagate unchanged.

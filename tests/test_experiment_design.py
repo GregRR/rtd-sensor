@@ -38,7 +38,11 @@ from rtd_sensor.experiment_design import (
     plan_next_observation,
     plan_run_budget_profile,
 )
-from rtd_sensor.fitting import CalibrationObservation, fit_polynomial
+from rtd_sensor.fitting import (
+    CalibrationObservation,
+    _householder_qr_upper,
+    fit_polynomial,
+)
 from rtd_sensor.models import (
     IEC60751RTDModel,
     PiecewisePolynomialRTDModel,
@@ -3063,6 +3067,50 @@ def test_complete_design_limit_precedes_integration_and_enumeration(
     generate.assert_not_called()
 
 
+def test_long_design_at_design_limit_is_rejected_before_numerical_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two mandatory endpoints have N-1 positive allocations. Each needs
+    # N observation rows, even when the number of designs fits exactly.
+    candidates = [CalibrationRun(-1, 1), CalibrationRun(1, 1)]
+    model = _ConstantSensitivityModel(1)
+    generate = Mock(side_effect=AssertionError("unexpected search"))
+    monkeypatch.setattr(CompleteDesignSpace, "_designs", generate)
+    with pytest.raises(exceptions.RTDExperimentDesignLimitError) as caught:
+        _complete_unit_plan(candidates, 20_001, model=model)
+    error = caught.value
+    assert error.resource == "observation_rows"
+    assert error.space.raw_count == 20_002
+    assert error.space.eligible_count == 20_000
+    assert error.space.observation_row_count == error.count == 400_020_000
+    assert error.limit == 400_000
+    for count in (20_002, 20_000, error.count, error.limit):
+        assert str(count) in str(error)
+    assert "observation rows" in str(error)
+    assert not model.evaluated_temperatures
+    generate.assert_not_called()
+
+
+def test_row_limit_preserves_expanded_qr_and_binary64_ranking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = [CalibrationRun(-1, 1), CalibrationRun(1, 1)]
+    # At seven runs grouping identical observations as u/sqrt(m) can
+    # reverse the ranking of the 3+4 and 4+3 allocations in binary64.
+    monkeypatch.setattr(experiment_design, "_MAX_OBSERVATION_ROWS", 42)
+    qr = Mock(wraps=_householder_qr_upper)
+    monkeypatch.setattr(_numerics, "_householder_qr_upper", qr)
+    plan = _complete_unit_plan(candidates, 7)
+    assert [len(call.args[0]) for call in qr.call_args_list] == [7] * 6
+    assert (
+        plan.evidence.observation_row_limit
+        == plan.evidence.space.observation_row_count
+        == 42
+    )
+    assert plan.runs == (candidates[0],) * 3 + (candidates[1],) * 4
+    assert plan.evidence.exact_tie_count == 1
+
+
 def test_complete_design_only_rejects_rank_and_conditioning_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3156,6 +3204,10 @@ def test_complete_design_extreme_counts_retain_typed_limit_error() -> None:
         _complete_unit_plan([CalibrationRun(-1, 1), CalibrationRun(1, 1)], n)
     assert caught.value.space.raw_count == n + 1
     assert caught.value.space.eligible_count == n - 1
+    assert caught.value.resource == "eligible_designs"
+    assert caught.value.count == n - 1
+    assert caught.value.space.observation_row_count == n * (n - 1)
+    assert "structurally eligible designs" in str(caught.value)
 
 
 def _unit_budget_profile(
@@ -3346,6 +3398,7 @@ def test_budget_profile_proves_entire_repeated_tail_without_iterating_it(
     assert [r.space.eligible_count for r in profile.rows] == [1, 3, 6]
     last = profile.rows[-1]
     assert last.status == "search_limit_exceeded"
+    assert last.limit_reason == "eligible_designs"
     assert last.space.raw_count == 15
     assert last.run_count == 4
     assert last.search_limit_through_run_count == profile.maximum_run_count == 10**30
@@ -3360,6 +3413,91 @@ def test_budget_profile_proves_entire_repeated_tail_without_iterating_it(
     assert skipped.criterion == "sensitivity_weighted_i_optimal"
     assert skipped.fitted_model_family == "polynomial"
     assert not model.evaluated_temperatures
+
+
+def test_profile_row_limit_proves_repeat_tail_without_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = [CalibrationRun(-1, 1), CalibrationRun(1, 1)]
+    model = _ConstantSensitivityModel(1)
+    generate = Mock(side_effect=AssertionError("unexpected search"))
+    monkeypatch.setattr(CompleteDesignSpace, "_designs", generate)
+    profile = _unit_budget_profile(candidates, 633, 10**30, model=model)
+    (row,) = profile.rows
+    assert row.status == "search_limit_exceeded"
+    assert row.limit_reason == "observation_rows"
+    assert row.run_count == 633
+    assert row.space.observation_row_count == 400_056
+    assert row.search_limit_through_run_count == 10**30
+    assert row.plan is None and profile.moment is None
+    assert profile.searched_observation_rows == 0
+    assert not model.evaluated_temperatures
+    generate.assert_not_called()
+
+
+def test_profile_rejects_cumulative_work_before_first_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Sum N(N-1) for N=2..144 is 995,280. The next small budget crosses
+    # the profile ceiling even though it meets both per-budget ceilings.
+    model = _ConstantSensitivityModel(1)
+    candidates = [CalibrationRun(-1, 1), CalibrationRun(1, 1)]
+    generate = Mock(side_effect=AssertionError("unexpected search"))
+    monkeypatch.setattr(CompleteDesignSpace, "_designs", generate)
+    with pytest.raises(exceptions.RTDExperimentDesignLimitError) as caught:
+        _unit_budget_profile(candidates, 2, 10**30, model=model)
+    error = caught.value
+    assert error.resource == "profile_observation_rows"
+    assert error.limit == 1_000_000
+    assert error.count == 1_016_160
+    assert error.space.run_count == 145
+    assert error.space.observation_row_count == 20_880
+    assert "profile" in str(error) and "145" in str(error)
+    assert str(error.count) in str(error) and str(error.limit) in str(error)
+    assert not model.evaluated_temperatures
+    generate.assert_not_called()
+
+
+def test_profile_work_resumes_after_distinct_gap_and_excludes_skipped_budgets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = [CalibrationRun(t, 1) for t in (-1, -0.8, -0.5, 0.5, 0.75, 1)]
+    # C(4,N-2) * N gives 2, 12, 24, 20, 6. Exclude only the gap.
+    monkeypatch.setattr(experiment_design, "_MAX_OBSERVATION_ROWS", 20)
+    monkeypatch.setattr(experiment_design, "_MAX_PROFILE_OBSERVATION_ROWS", 40)
+    profile = _unit_budget_profile(candidates, 2, 6, policy="distinct_only")
+    assert profile.observation_row_limit == 20
+    assert (
+        profile.searched_observation_rows == profile.profile_observation_row_limit == 40
+    )
+    assert [row.limit_reason for row in profile.rows] == [
+        None,
+        None,
+        "observation_rows",
+        None,
+        None,
+    ]
+    gap, resumed, last = profile.rows[2:]
+    assert gap.status == "search_limit_exceeded"
+    assert gap.search_limit_through_run_count == 4
+    assert resumed.plan == _complete_unit_plan(candidates, 5, policy="distinct_only")
+    assert resumed.objective_reduction_c2 is None
+    assert last.objective_reduction_c2 is not None
+    monkeypatch.setattr(experiment_design, "_MAX_PROFILE_OBSERVATION_ROWS", 39)
+    with pytest.raises(exceptions.RTDExperimentDesignLimitError) as caught:
+        _unit_budget_profile(candidates, 2, 6, policy="distinct_only")
+    assert caught.value.space.run_count == 6
+    assert caught.value.count == 40
+
+
+def test_profile_counts_qr_rejections_toward_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = [CalibrationRun(-1, 1), CalibrationRun(1, 1e12)]
+    monkeypatch.setattr(experiment_design, "_MAX_PROFILE_OBSERVATION_ROWS", 8)
+    profile = _unit_budget_profile(candidates, 2, 3)
+    assert all(row.status == "no_admissible_design" for row in profile.rows)
+    assert profile.searched_observation_rows == 8
 
 
 def test_budget_profile_numeric_unavailability_can_recover() -> None:

@@ -49,6 +49,9 @@ def test_enumeration_matches_independent_raw_search(m: int, repeats: bool) -> No
                 assert space.high_count == m - upper
                 assert space.raw_count == len(raw)
                 assert space.eligible_count == len(expected)
+                assert space.observation_row_count == sum(
+                    len(runs) for runs, _ in expected
+                )
                 assert list(space._designs()) == expected
 
 

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import platform
+from argparse import ArgumentParser
 from time import perf_counter
 
 from rtd_sensor import pt100
@@ -16,6 +17,7 @@ from rtd_sensor.experiment_design import (
     PolynomialDesignRequest,
     RepeatPolicy,
     plan_complete_design,
+    plan_run_budget_profile,
 )
 
 # Candidate count, run count, degree, repeat policy.
@@ -26,23 +28,54 @@ _CASES: tuple[tuple[int, int, int, RepeatPolicy], ...] = (
 )
 
 
+def _request(m: int, degree: int, policy: RepeatPolicy) -> PolynomialDesignRequest:
+    return PolynomialDesignRequest(
+        candidates=tuple(CalibrationRun(100.0 * i / (m - 1), 0.01) for i in range(m)),
+        degree=degree,
+        repeat_policy=policy,
+        fitted_minimum_temperature_c=0.0,
+        fitted_maximum_temperature_c=100.0,
+        nominal_minimum_temperature_c=0.0,
+        nominal_maximum_temperature_c=100.0,
+        priority_intervals=(OperatingPriorityInterval(0.0, 100.0, 1.0),),
+    )
+
+
+def _benchmark_work() -> None:
+    # Keep the same nominal model and uncertainty as the original cases.
+    # Exercise long designs, many small budgets and a high-degree search.
+    for m, degree, first, last in ((2, 1, 632, 632), (2, 1, 2, 144), (13, 12, 19, 19)):
+        start = perf_counter()
+        profile = plan_run_budget_profile(
+            pt100,
+            _request(m, degree, "repeats_allowed"),
+            minimum_run_count=first,
+            maximum_run_count=last,
+        )
+        elapsed = perf_counter() - start
+        if any(row.plan is None for row in profile.rows):
+            raise RuntimeError("Benchmark requires every budget to be solved")
+        print(
+            f"{m=} {degree=} N={first}..{last} "
+            f"eligible={sum(r.space.eligible_count for r in profile.rows)} "
+            f"rows={profile.searched_observation_rows} "
+            f"time={elapsed:.3f}s",
+            flush=True,
+        )
+
+
 def main() -> None:
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--work", action="store_true", help="time row-heavy searches")
     print(platform.python_version(), platform.system(), platform.machine())
+    if parser.parse_args().work:
+        _benchmark_work()
+        return
     for m, n, degree, policy in _CASES:
-        candidates = tuple(CalibrationRun(100.0 * i / (m - 1), 0.01) for i in range(m))
         start = perf_counter()
         plan = plan_complete_design(
             pt100,
-            PolynomialDesignRequest(
-                candidates=candidates,
-                degree=degree,
-                repeat_policy=policy,
-                fitted_minimum_temperature_c=0.0,
-                fitted_maximum_temperature_c=100.0,
-                nominal_minimum_temperature_c=0.0,
-                nominal_maximum_temperature_c=100.0,
-                priority_intervals=(OperatingPriorityInterval(0.0, 100.0, 1.0),),
-            ),
+            _request(m, degree, policy),
             run_count=n,
         )
         elapsed = perf_counter() - start

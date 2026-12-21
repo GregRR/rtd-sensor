@@ -482,6 +482,8 @@ def plan_next_observation(
 
 # Resource policy for the exhaustive search. See the benchmarks in DESIGN.md.
 _MAX_COMPLETE_DESIGNS = 20_000
+_MAX_OBSERVATION_ROWS = 400_000
+_MAX_PROFILE_OBSERVATION_ROWS = 1_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -490,6 +492,7 @@ class CompleteDesignEvidence(_PlanningEvidence):
 
     space: CompleteDesignSpace
     search_limit: int
+    observation_row_limit: int = field(kw_only=True, default=_MAX_OBSERVATION_ROWS)
     admissible_count: int
     rank_deficient_count: int
     ill_conditioned_count: int
@@ -523,7 +526,8 @@ def plan_complete_design(
     The design must span the entire fitted range. Distinct candidates must
     identify the requested polynomial degree (1 through 12). Each occurrence
     of a repeated candidate contributes an independent observation. A search
-    above the eligible-design limit raises RTDExperimentDesignLimitError.
+    above the eligible-design or observation-row limit raises
+    RTDExperimentDesignLimitError.
     Exhausted searches with no valid design raise RTDNoAdmissibleDesignError.
 
     See docs/DESIGN.md (Exhaustive complete-design search) and docs/REFERENCES.md
@@ -535,8 +539,13 @@ def plan_complete_design(
         model, request, minimum_run_count=run_count, maximum_run_count=run_count
     )
     row = profile.rows[0]
-    if row.status == "search_limit_exceeded":
-        raise RTDExperimentDesignLimitError(row.space, profile.search_limit)
+    if row.limit_reason is not None:
+        limit = (
+            profile.search_limit
+            if row.limit_reason == "eligible_designs"
+            else profile.observation_row_limit
+        )
+        raise RTDExperimentDesignLimitError(row.space, limit, row.limit_reason)
     if row.plan is None:
         raise RTDNoAdmissibleDesignError(
             row.space, row.rank_deficient_count, row.ill_conditioned_count
@@ -562,6 +571,7 @@ class RunBudgetRow:
     rms_reduction_c: float | None = None
     blocked_extension_run_counts: tuple[int, ...] = ()
     search_limit_through_run_count: int | None = None
+    limit_reason: Literal["eligible_designs", "observation_rows"] | None = None
 
     @property
     def run_count(self) -> int:
@@ -578,6 +588,17 @@ class RunBudgetProfile(_PlanningAssumptions):
     moment: SensitivityWeightedMomentMatrix | None
     search_limit: int
     relative_monotonicity_allowance: float = _BUDGET_RELATIVE_ALLOWANCE
+    observation_row_limit: int = _MAX_OBSERVATION_ROWS
+    profile_observation_row_limit: int = _MAX_PROFILE_OBSERVATION_ROWS
+
+    @property
+    def searched_observation_rows(self) -> int:
+        """Rows submitted to QR, including those in rejected designs."""
+        return sum(
+            row.space.observation_row_count
+            for row in self.rows
+            if row.status != "search_limit_exceeded"
+        )
 
 
 @dataclass(slots=True)
@@ -692,6 +713,7 @@ def _search_complete_design(
             selected=_numerics._selected_polynomial_design_diagnostics(best, moment),
             space=space,
             search_limit=_MAX_COMPLETE_DESIGNS,
+            observation_row_limit=_MAX_OBSERVATION_ROWS,
             admissible_count=admissible,
             rank_deficient_count=rank_deficient,
             ill_conditioned_count=ill_conditioned,
@@ -728,6 +750,68 @@ def _search_complete_design(
     )
 
 
+def _preflight_budgets(
+    request: PolynomialDesignRequest, minimum_run_count: int, maximum_run_count: int
+) -> list[CompleteDesignSpace | RunBudgetRow]:
+    """Retain exact spaces or definitive gaps before doing any numerical work."""
+    choices = request.candidates
+    repeat_policy = request.repeat_policy
+    for count in (minimum_run_count, maximum_run_count):
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise TypeError("Run count must be an integer")
+    if minimum_run_count > maximum_run_count:
+        raise ValueError("Minimum run count cannot exceed maximum run count")
+    if repeat_policy == "distinct_only" and maximum_run_count > len(choices):
+        raise RTDExperimentDesignError(
+            "Run count cannot exceed the candidate count under distinct_only"
+        )
+
+    temperatures = tuple(run.temperature_c for run in choices)
+    budgets: list[CompleteDesignSpace | RunBudgetRow] = []
+    total_rows = 0
+    for count in range(minimum_run_count, maximum_run_count + 1):
+        space = _complete_design_space(
+            temperatures,
+            run_count=count,
+            degree=request.degree,
+            repeats_allowed=repeat_policy == "repeats_allowed",
+            fitted_minimum_temperature_c=request.fitted_minimum_temperature_c,
+            fitted_maximum_temperature_c=request.fitted_maximum_temperature_c,
+        )
+        reason: Literal["eligible_designs", "observation_rows"]
+        if space.eligible_count > _MAX_COMPLETE_DESIGNS:
+            reason = "eligible_designs"
+        elif space.observation_row_count > _MAX_OBSERVATION_ROWS:
+            reason = "observation_rows"
+        else:
+            # Count every QR input, including eventual numerical rejections.
+            total_rows += space.observation_row_count
+            if total_rows > _MAX_PROFILE_OBSERVATION_ROWS:
+                raise RTDExperimentDesignLimitError(
+                    space,
+                    _MAX_PROFILE_OBSERVATION_ROWS,
+                    "profile_observation_rows",
+                    total_rows,
+                )
+            budgets.append(space)
+            continue
+
+        # With repeats both E(N) and N*E(N) increase. A distinct-only
+        # search can become affordable again after either limit is crossed.
+        tail = repeat_policy == "repeats_allowed"
+        budgets.append(
+            RunBudgetRow(
+                space=space,
+                status="search_limit_exceeded",
+                limit_reason=reason,
+                search_limit_through_run_count=maximum_run_count if tail else count,
+            )
+        )
+        if tail:
+            break
+    return budgets
+
+
 def plan_run_budget_profile(
     model: RTDUncertaintyModel,
     request: PolynomialDesignRequest,
@@ -742,54 +826,26 @@ def plan_run_budget_profile(
     A terminal search_limit_through_run_count covers the indicated interval.
 
     See DESIGN.md (Diminishing returns and Exhaustive complete-design search).
-    Apply the same limit separately to each budget. Never skip later distinct
+    Apply both limits separately to each budget. Never skip later distinct
     designs after a gap. With repeats, a single over-limit row certifies the
     remaining interval by monotonicity of the positive allocation counts.
+    If searchable budgets together exceed the profile observation-row limit,
+    raise RTDExperimentDesignLimitError before attempting any search.
     """
     _check_model(model, request)
-    choices = request.candidates
-    repeat_policy = request.repeat_policy
-    for count in (minimum_run_count, maximum_run_count):
-        if isinstance(count, bool) or not isinstance(count, int):
-            raise TypeError("Run count must be an integer")
-    if minimum_run_count > maximum_run_count:
-        raise ValueError("Minimum run count cannot exceed maximum run count")
-    if repeat_policy == "distinct_only" and maximum_run_count > len(choices):
-        raise RTDExperimentDesignError(
-            "Run count cannot exceed the candidate count under distinct_only"
-        )
-
-    temperatures = tuple(run.temperature_c for run in choices)
+    budgets = _preflight_budgets(request, minimum_run_count, maximum_run_count)
     rows: list[RunBudgetRow] = []
     previous: list[_BudgetOptimum] | None = (
         [] if minimum_run_count < maximum_run_count else None
     )
     moment = None
-    for count in range(minimum_run_count, maximum_run_count + 1):
-        space = _complete_design_space(
-            temperatures,
-            run_count=count,
-            degree=request.degree,
-            repeats_allowed=repeat_policy == "repeats_allowed",
-            fitted_minimum_temperature_c=request.fitted_minimum_temperature_c,
-            fitted_maximum_temperature_c=request.fitted_maximum_temperature_c,
-        )
-        if space.eligible_count > _MAX_COMPLETE_DESIGNS:
-            tail = repeat_policy == "repeats_allowed"
-            rows.append(
-                RunBudgetRow(
-                    space=space,
-                    status="search_limit_exceeded",
-                    search_limit_through_run_count=maximum_run_count if tail else count,
-                )
-            )
-            if tail:
-                break
+    for budget in budgets:
+        if isinstance(budget, RunBudgetRow):
+            rows.append(budget)
             continue
-
         if moment is None:
             moment = request._moment(model)
-        rows.append(_search_complete_design(space, request, moment, previous))
+        rows.append(_search_complete_design(budget, request, moment, previous))
 
     return RunBudgetProfile(
         request=request,
@@ -798,4 +854,6 @@ def plan_run_budget_profile(
         maximum_run_count=maximum_run_count,
         moment=moment,
         search_limit=_MAX_COMPLETE_DESIGNS,
+        observation_row_limit=_MAX_OBSERVATION_ROWS,
+        profile_observation_row_limit=_MAX_PROFILE_OBSERVATION_ROWS,
     )

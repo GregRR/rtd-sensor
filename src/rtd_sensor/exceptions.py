@@ -12,6 +12,8 @@ continue to propagate unchanged.
 
 from __future__ import annotations
 
+from typing import Literal as _Literal
+
 from ._design_space import CompleteDesignSpace as _CompleteDesignSpace
 
 __all__ = [
@@ -57,12 +59,35 @@ class RTDExperimentDesignError(RTDError, ValueError):
 
 
 class RTDExperimentDesignLimitError(RTDExperimentDesignError):
-    """The exact structurally eligible count exceeds the search budget."""
+    """A search or a profile exceeded a resource limit before enumeration.
 
-    def __init__(self, space: _CompleteDesignSpace, limit: int) -> None:
+    For a profile, space identifies the first budget that crossed the limit
+    and count includes all searchable budgets through that budget.
+    """
+
+    def __init__(
+        self,
+        space: _CompleteDesignSpace,
+        limit: int,
+        resource: _Literal[
+            "eligible_designs", "observation_rows", "profile_observation_rows"
+        ] = "eligible_designs",
+        count: int | None = None,
+    ) -> None:
         self.space = space
         self.limit = limit
-        super().__init__(space, limit)
+        self.resource = resource
+        if resource == "eligible_designs":
+            self.count = space.eligible_count
+            super().__init__(space, limit)
+        elif resource == "observation_rows":
+            self.count = space.observation_row_count
+            super().__init__(space, limit, resource)
+        elif resource == "profile_observation_rows" and count is not None:
+            self.count = count
+            super().__init__(space, limit, resource, count)
+        else:
+            raise ValueError("Expected a search resource and a count for profiles")
 
     def __str__(self) -> str:
         space = self.space
@@ -72,10 +97,18 @@ class RTDExperimentDesignLimitError(RTDExperimentDesignError):
             # Python limits decimal conversion of huge integers. Keep exact
             # counts without changing the interpreter's process-wide limit.
             eligible, raw = hex(space.eligible_count), hex(space.raw_count)
+        designs = f"{eligible} structurally eligible designs ({raw} raw)"
+        if self.resource == "profile_observation_rows":
+            detail = (
+                f"{self.count} profile observation rows through {space.run_count} runs"
+            )
+        elif self.resource == "observation_rows":
+            detail = f"{self.count} observation rows across {designs}"
+        else:
+            detail = designs
         return (
-            "Exhaustive search not attempted: "
-            f"{eligible} structurally eligible designs "
-            f"({raw} raw) exceed the limit of {self.limit}"
+            f"Exhaustive search not attempted: {detail} "
+            f"exceed the limit of {self.limit}"
         )
 
 

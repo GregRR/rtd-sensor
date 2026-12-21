@@ -1604,8 +1604,9 @@ infeasibility, inability to obtain an identifiable/numerically admissible planne
 design, deterministic quadrature failure, and the exhaustive-search resource limit.
 The single complete-design operation distinguishes `RTDExperimentDesignLimitError`
 from `RTDNoAdmissibleDesignError`. Both are subclasses of `RTDExperimentDesignError`
-and retain the exact design-space counts. The first records the applicable
-limit, and the second records QR rejection counts.
+and retain the exact design-space counts. The first records the resource,
+count and applicable limit, and the second records QR rejection counts.
+An entire budget profile can also exceed its combined observation-row limit.
 Third-party model exceptions continue to propagate unchanged rather than being
 translated into package-owned planning failures.
 
@@ -2322,7 +2323,7 @@ the first and last indices enforce span. A partial tuple can continue only if
 both the remaining run slots and the unused higher indices can supply the missing
 distinct temperatures.
 
-The implementation search-space ceiling applies to this exactly calculated
+The design-count ceiling applies to this exactly calculated
 **structurally eligible count**, while evidence may retain both raw and eligible
 counts. This is important for high-degree planning: when ``N`` is close to the
 ``degree + 1`` identifiability minimum, most repeat-containing raw multisets may be
@@ -2335,7 +2336,7 @@ list that is perfectly valid for one-step planning yet too large for exhaustive 
 planning; in that case the complete-design operation fails explicitly at its search
 limit rather than silently thinning the grid. The intended launch scale is candidate
 sets in the low tens with run budgets in the single digits to low teens, subject to
-the actual structurally eligible design count.
+the structurally eligible design and observation-row counts.
 
 The optimizer sets ``_MAX_COMPLETE_DESIGNS = 20_000`` per requested run
 budget. The benchmark below covers the supported CPython versions on macOS
@@ -2361,20 +2362,68 @@ which exceeds the ceiling. These timings illustrate the tradeoff for curated
 candidate sets. The count limits evaluations, and elapsed time still depends on
 degree, run count, sensitivity model, and hardware.
 
-If the structurally eligible count exceeds the fixed implementation search-space
-ceiling, planning fails **before search** with an explicit diagnostic containing the
-calculated eligible count, raw count, and supported limit. The package does not
+**Bounding the work of an exhaustive search.** Write `E(N)` for the eligible
+count at budget `N`. Every eligible design submits `N` rows to the fitter's
+Householder QR, even if the factorization ultimately rejects the design.
+The integer product `N × E(N)` counts those input rows exactly. Both checks
+use the eligible count after structural exclusions. For example, the degree-12
+case above uses 160,888 rows despite having more than 206 million raw multisets.
+
+| Resource | Inclusive ceiling | Scope |
+| --- | ---: | --- |
+| Eligible designs `E(N)` | 20,000 | Each budget |
+| Observation rows `N × E(N)` | 400,000 | Each budget |
+| Sum of observation rows | 1,000,000 | All budgets passing both checks in a profile |
+
+With two mandatory endpoints, degree one and repeats allowed, there are
+`N − 1` positive allocations. At `N = 20,001` the design count fits exactly,
+but scoring would require 400,020,000 observation rows. The row ceiling
+admits `N = 632` and excludes `N = 633`. Across budgets 2 through `K` the
+row count is `(K − 1)K(K + 1)/3` while all budgets fit individually.
+The sum rises from 995,280 at 144 to 1,016,160 at 145.
+
+Run `benchmarks/complete_design.py --work` with the same command and setup
+as above to exercise the additional limits. These elapsed seconds cover
+complete repeat-allowed profiles, including the single-budget cases, on
+macOS arm64. The row counts include every replicate.
+
+| M | N | Degree | Eligible | Rows | 3.11.18 | 3.12.16 | 3.13.18 | 3.14.10 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 632 | 1 | 631 | 398,792 | 0.350 | 0.318 | 0.310 | 0.313 |
+| 2 | 2–144 | 1 | 10,296 | 995,280 | 1.058 | 0.923 | 0.946 | 0.992 |
+| 13 | 19 | 12 | 18,564 | 352,716 | 33.032 | 28.383 | 29.176 | 31.457 |
+
+The per-budget allowance preserves the full 20,000-design capacity through
+20 runs, including the measured high-degree cases. The profile allowance
+admits the measured 143-budget linear sweep while bounding the sum even
+when each search is small. The design ceiling also limits work such as
+covariance transformations performed once per design. Row counts bound
+the volume of QR input. Actual computation depends strongly on degree,
+and these limits give no wall-clock or total memory guarantee.
+
+**Why keep repeated rows?** In exact arithmetic, `k` independent identical
+observations with uncertainty `u` contribute the same information as one
+row with uncertainty `u/√k`. The normalized weights and sequence of
+Householder operations differ in binary64. In a degree-one example with
+unit sensitivity, unit uncertainties, uniform priority on `[−1, 1]` and
+only the two endpoints available, the seven-run search preferred three
+runs at −1 and four at +1. Grouping each endpoint into one weighted row
+reversed that ordering on CPython 3.14.10 arm64. Even the scaled condition
+estimate can change. Keeping the expanded canonical rows preserves the
+fitter's conditioning test and the strict computed tie rule.
+
+If either per-budget ceiling is exceeded, a complete search fails **before
+integration or enumeration**. The diagnostic includes the raw and eligible
+counts, the resource measured, its count and its limit. The design-count
+check takes precedence if both are exceeded. The package does not
 silently coarsen candidates, sample designs, truncate enumeration, or switch to a
-heuristic. Exceeding this limit is an implementation resource limit, not scientific
-infeasibility. As with the quadrature resource guard, the numerical ceiling is a
-named implementation constant selected from benchmarks rather than a scientific
-constant frozen here.
+heuristic. The ceilings are benchmark-based implementation constants.
+Exceeding one gives no evidence of scientific infeasibility.
 
 The initial complete-design outcome taxonomy therefore distinguishes:
 
 - structural infeasibility established before search;
-- exact search not attempted because the supported search-space ceiling was
-  exceeded;
+- exact search skipped because a resource ceiling was exceeded;
 - exhaustive proof that no numerically admissible design exists; and
 - globally solved complete design.
 
@@ -2411,12 +2460,22 @@ search ceiling is exceeded, all larger run budgets also exceed it. Budget-profil
 evidence and iteration logic must reflect this difference explicitly so a hole in a
 distinct-only profile is not mistaken for an internal error.
 
-The profile applies the limit separately at each budget. A
-``search_limit_exceeded`` row retains raw and eligible counts at its starting
+Since `N` is positive and increasing, the same repeat-policy argument applies
+to `N × E(N)`. The profile applies both checks separately at each budget. A
+``search_limit_exceeded`` row retains the reason and counts at its starting
 budget. Its inclusive ``search_limit_through_run_count`` is the same budget for
 distinct-only searches and the requested maximum for repeats. This represents
 a proven over-limit suffix in one row. If every budget exceeds the limit, the
 request is retained without evaluating the model and the moment is absent.
+
+Preflight accumulates rows only for budgets that would be searched.
+At the first sum above the profile limit, `RTDExperimentDesignLimitError`
+reports `profile_observation_rows`, the cumulative count through that
+budget and the crossing budget's space. No integration or search has started.
+Failing the whole request keeps individual results independent of the order
+of the budgets. Treating the remaining budgets as over-limit would falsely
+claim that they could not be solved individually. A narrower profile can
+still be requested. Its monotonicity audit covers only the budgets it contains.
 
 A ``no_admissible_design`` row retains the rank and conditioning rejection
 counts. Either repeat policy can recover at a later budget, so the search
