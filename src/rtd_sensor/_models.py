@@ -14,6 +14,7 @@ from types import MappingProxyType
 from . import _definitions
 from ._curves import BUILTIN_RTD_CURVES, RTDCurve
 from ._validation import as_float as _as_float
+from ._validation import sensitivity_is_representable as _sensitivity_is_representable
 from .exceptions import RTDOutOfRangeError
 
 __all__ = [
@@ -82,8 +83,8 @@ class RTDModel:
         The reference resistance and normalized curve are each validated on
         their own, but their product must also be representable: a finite,
         strictly positive resistance at both range limits (the curve is
-        monotonic, so interior values lie between them) and a finite, strictly
-        positive sensitivity with a finite reciprocal at both limits.
+        monotonic, so interior values lie between them). Sensitivity need
+        not be monotonic. Check its extrema, including one-sided limits.
         """
         for temperature_c in (minimum_temperature_c, maximum_temperature_c):
             resistance = self.reference_resistance_ohms * self.curve.resistance_ratio(
@@ -94,15 +95,11 @@ class RTDModel:
                     "Reference resistance produces a resistance that is not a "
                     "finite positive number within the model range"
                 )
-            normalized_slope = self.curve.resistance_ratio_slope(temperature_c)
-            if not (math.isfinite(normalized_slope) and normalized_slope > 0.0):
-                continue
+        for normalized_slope in self.curve.resistance_ratio_slope_bounds(
+            minimum_temperature_c, maximum_temperature_c
+        ):
             sensitivity = self.reference_resistance_ohms * normalized_slope
-            if (
-                not math.isfinite(sensitivity)
-                or sensitivity <= 0.0
-                or not math.isfinite(1.0 / sensitivity)
-            ):
+            if not _sensitivity_is_representable(sensitivity):
                 raise ValueError(
                     "Reference resistance produces a sensitivity that is not "
                     "finitely representable within the model range"

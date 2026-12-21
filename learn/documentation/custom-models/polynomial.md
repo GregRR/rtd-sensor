@@ -72,7 +72,9 @@ This keeps forward and inverse behavior tied to the same characteristic.
 
 The polynomial is analytically differentiated. Construction fails if the curve
 becomes non-finite, non-positive in resistance, or non-increasing anywhere in
-the declared range.
+the declared range. The model also checks both sensitivities at the
+endpoints and interior slope extrema. A large reference resistance can
+make `dR/dT` overflow near a steep section even when both endpoints are safe.
 
 ## Don't force the wrong source into a global polynomial
 

@@ -2669,6 +2669,15 @@ The initial interpolation policy is deliberately piecewise linear. A monotonic c
 
 Construction requires at least two finite points with strictly increasing temperatures and strictly increasing positive resistances. The increasing-resistance rule preserves the package-wide positive-temperature-coefficient and unique-inverse invariant. Table order is source order; the model does not sort or silently repair malformed input.
 
+For every adjacent pair, construction checks that the computed binary64
+slope `s = ΔR / ΔT` and its reciprocal `1 / s` are finite and positive.
+A finite positive slope can still give an infinite inverse sensitivity.
+For example, `2⁻¹⁰²⁴` has that property, while the next larger binary64
+value has a finite reciprocal. Both are subnormal. Checking the actual
+reciprocal preserves usable intervals without imposing a minimum slope
+chosen from typical sensor data. The portable loader uses the same model
+validation, and the independent C11 consumer checks every interval too.
+
 Extrapolation is not part of the initial public API. Forward or inverse conversion beyond the first/last table point raises `RTDOutOfRangeError`. This avoids turning a source table into an unsupported mathematical characteristic outside its traceable range. If extrapolation is ever added, it requires an explicit policy rather than changing this default silently.
 
 Within an interval, `dR/dT` is the exact line slope and `dT/dR` is its reciprocal. At an interior source knot, sensitivity uses the interval on the knot's right; the final knot uses the last interval. The convention is deterministic but does not claim that a slope-changing table knot has a unique mathematical derivative. Interpolated floating-point output may display more digits than the source rows; those digits do not create additional scientific precision.
@@ -2720,6 +2729,31 @@ Each supported characteristic exposes its local analytical resistance slope wher
 dR/dT = Rref × d(R/Rref)/dT
 dT/dR = 1 / (dR/dT)
 ```
+
+Construction checks scaled resistance at the declared range endpoints.
+Strict monotonicity bounds every interior resistance by those values.
+The slope can have interior extrema even when resistance increases
+everywhere. For example, `r(t) = 1 + 2t − 40t³` on `[−0.1, 0.1]` has
+endpoint slopes of 0.8 and a peak of 2 at zero. With `Rref = 10³⁰⁸ Ω`,
+the scaled slope overflows at the peak while both endpoints remain finite.
+
+The model scales the minimum and maximum normalized slopes by `Rref`
+and checks both sensitivities for finite positive values. For positive
+slopes the reciprocal decreases as the slope increases, so the smallest
+slope determines the largest inverse sensitivity. The calculation uses
+the declared model interval, including any narrower IEC range.
+
+* Polynomial curves retain the bounds found during shape validation,
+  using endpoints and roots of the second derivative in local coordinates.
+  Constant stitching offsets preserve these slopes. At an interior join
+  both the left limit and the right-hand value contribute to the bounds.
+* Callendar–Van Dusen curves include the branch boundary when in range.
+  Below zero the slope is stationary where `2B + 12Ct(t − 50) = 0`.
+  Only opposite signs of `B` and `C` give an isolated negative root.
+  For `u = √|B| / √6 / √|C|`, evaluate the root as
+  `−u × (u / (25 + hypot(25, u)))`. This avoids cancellation near zero
+  and the overflow or underflow that can occur when squaring unscaled
+  coefficients in the quadratic discriminant.
 
 For the IEC Callendar–Van Dusen platinum characteristic specifically, `Rref = R0` at 0 °C and:
 

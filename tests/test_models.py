@@ -8,7 +8,12 @@ from typing import cast
 import pytest
 
 import rtd_sensor._models as _models
-from rtd_sensor._curves import IEC_60751_PT385
+from rtd_sensor._curves import (
+    IEC_60751_PT385,
+    PiecewisePolynomialRTDCurve,
+    PolynomialRTDCurve,
+    PolynomialRTDSegment,
+)
 from rtd_sensor._models import (
     BUILTIN_RTD_MODELS,
     NI120_6720,
@@ -27,6 +32,41 @@ def _model(r0_ohms: float) -> RTDModel:
         reference_resistance_ohms=r0_ohms,
         curve=IEC_60751_PT385,
     )
+
+
+@pytest.mark.parametrize(
+    "curve",
+    [
+        PolynomialRTDCurve("global", (2.0, 0.0, -40.0), 0.0, -0.1, 0.1),
+        PiecewisePolynomialRTDCurve(
+            "piecewise",
+            (PolynomialRTDSegment(-0.1, 0.1, (1.0, 2.0, 0.0, -40.0)),),
+            0.0,
+        ),
+    ],
+)
+def test_scaled_slope_bounds_follow_validation_interval(
+    curve: PolynomialRTDCurve | PiecewisePolynomialRTDCurve,
+) -> None:
+    model = RTDModel("safe", 1e308, curve, validation_range_c=(-0.1, -0.06))
+    assert math.isfinite(model.resistance_sensitivity_ohms_per_celsius(-0.06))
+    with pytest.raises(ValueError, match="sensitivity"):
+        RTDModel("unsafe", 1e308, curve, validation_range_c=(-0.08, 0.08))
+
+
+def test_narrowed_piecewise_range_includes_only_active_join_limits() -> None:
+    curve = PiecewisePolynomialRTDCurve(
+        "join",
+        (
+            PolynomialRTDSegment(-0.1, 0.0, (1.0, 2.0)),
+            PolynomialRTDSegment(0.0, 0.1, (1.0, 1.0)),
+        ),
+        0.0,
+    )
+    # Starting at the join excludes the steeper left segment. Ending at
+    # the join includes the right-hand value even for a single point.
+    assert curve.resistance_ratio_slope_bounds(0.0, 0.05) == (1.0, 1.0)
+    assert curve.resistance_ratio_slope_bounds(-0.05, 0.0) == (1.0, 2.0)
 
 
 def test_zero_celsius_equals_r0() -> None:

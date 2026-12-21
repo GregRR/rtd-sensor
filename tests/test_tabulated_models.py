@@ -165,6 +165,37 @@ def test_tabulated_final_endpoint_sensitivity_uses_last_interval() -> None:
     assert _model().resistance_sensitivity_ohms_per_celsius(200.0) == pytest.approx(0.7)
 
 
+def test_tabulated_rejects_infinite_reciprocal_in_middle_interval() -> None:
+    # All three slopes are positive and finite. Only the middle reciprocal
+    # overflows, so checking the first and last intervals would miss it.
+    points = tuple(
+        TabulatedRTDPoint(temperature_c=t, resistance_ohms=r)
+        for t, r in ((-1, 0.5), (0, 1.0), (1e308, 1.25), (1.1e308, 2.25))
+    )
+    with pytest.raises(InvalidRTDModelError, match="reciprocal"):
+        TabulatedRTDModel(points=points)
+
+
+@pytest.mark.parametrize("safe", [False, True])
+def test_tabulated_reciprocal_at_binary64_boundary(safe: bool) -> None:
+    # 1 / 2**-1024 is 2**1024, just outside binary64. The next larger
+    # positive slope is also subnormal but has a representable reciprocal.
+    boundary = 2.0**-1024
+    slope = math.nextafter(boundary, math.inf) if safe else boundary
+    points = (
+        TabulatedRTDPoint(temperature_c=0, resistance_ohms=boundary),
+        TabulatedRTDPoint(temperature_c=1, resistance_ohms=boundary + slope),
+    )
+    if not safe:
+        with pytest.raises(InvalidRTDModelError, match="reciprocal"):
+            TabulatedRTDModel(points=points)
+        return
+    model = TabulatedRTDModel(points=points)
+    assert model.resistance_sensitivity_ohms_per_celsius(0.5) == slope
+    assert model.temperature_sensitivity_celsius_per_ohm(0.5) == 1 / slope
+    assert math.isfinite(1 / slope)
+
+
 @pytest.mark.parametrize("temperature_c", [-50.000001, 200.000001])
 def test_tabulated_model_does_not_extrapolate_temperature(temperature_c: float) -> None:
     with pytest.raises(RTDOutOfRangeError):

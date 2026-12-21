@@ -65,6 +65,12 @@ class RTDCurve(Protocol):
         """Return d(R/Rref)/dT at a temperature in Celsius."""
         ...
 
+    def resistance_ratio_slope_bounds(
+        self, minimum_c: float, maximum_c: float
+    ) -> tuple[float, float]:
+        """Return the minimum and maximum normalized slopes, including limits."""
+        ...
+
     def temperature_from_resistance_ratio(
         self,
         resistance_ratio: float,
@@ -90,6 +96,7 @@ class CallendarVanDusenCurve:
     c: float
     minimum_temperature_c: float
     maximum_temperature_c: float
+    _slope_bounds: tuple[float, float] = field(init=False, repr=False, compare=False)
 
     @property
     def reference_temperature_c(self) -> float:
@@ -115,12 +122,6 @@ class CallendarVanDusenCurve:
                 self._resistance_ratio_unchecked(self.minimum_temperature_c),
                 self._resistance_ratio_unchecked(self.maximum_temperature_c),
             ]
-            slope_candidates = [
-                self.minimum_temperature_c,
-                self.maximum_temperature_c,
-                0.0,
-                *self._negative_slope_extrema(),
-            ]
         except OverflowError as exc:
             raise ValueError("Curve calculations must remain finite") from exc
 
@@ -129,42 +130,48 @@ class CallendarVanDusenCurve:
         if endpoint_ratios[0] <= 0.0:
             raise ValueError("Curve resistance ratio must remain positive")
 
-        for temperature_c in slope_candidates:
-            if not (
-                self.minimum_temperature_c
-                <= temperature_c
-                <= self.maximum_temperature_c
-            ):
-                continue
-            try:
-                slope = self._resistance_ratio_slope_unchecked(temperature_c)
-            except OverflowError as exc:
-                raise ValueError("Curve slope must remain finite") from exc
-            if not math.isfinite(slope):
-                raise ValueError("Curve slope must remain finite")
-            if slope <= 0.0:
-                raise ValueError(
-                    "Curve must be strictly increasing over its supported range"
-                )
+        bounds = self._validated_slope_bounds(
+            self.minimum_temperature_c, self.maximum_temperature_c
+        )
+        object.__setattr__(self, "_slope_bounds", bounds)
 
-    def _negative_slope_extrema(self) -> list[float]:
-        negative_maximum_c = min(self.maximum_temperature_c, 0.0)
-        if self.minimum_temperature_c >= negative_maximum_c or self.c == 0.0:
-            return []
+    def resistance_ratio_slope_bounds(
+        self, minimum_c: float, maximum_c: float
+    ) -> tuple[float, float]:
+        """Reuse the validated bounds unless the model narrows this curve."""
+        if (
+            minimum_c == self.minimum_temperature_c
+            and maximum_c == self.maximum_temperature_c
+        ):
+            return self._slope_bounds
+        return self._validated_slope_bounds(minimum_c, maximum_c)
 
-        quadratic_a = 12.0 * self.c
-        quadratic_b = -600.0 * self.c
-        quadratic_c = 2.0 * self.b
-        discriminant = quadratic_b**2 - 4.0 * quadratic_a * quadratic_c
-        if discriminant < 0.0:
-            return []
-
-        sqrt_discriminant = math.sqrt(discriminant)
-        denominator = 2.0 * quadratic_a
-        return [
-            (-quadratic_b - sqrt_discriminant) / denominator,
-            (-quadratic_b + sqrt_discriminant) / denominator,
-        ]
+    def _validated_slope_bounds(
+        self, minimum_c: float, maximum_c: float
+    ) -> tuple[float, float]:
+        candidates = [minimum_c, maximum_c]
+        if minimum_c < 0.0 < maximum_c:
+            candidates.append(0.0)
+        if minimum_c < 0.0 and (self.b < 0 < self.c or self.c < 0 < self.b):
+            # Below zero, r''(t) = 2B + 12C t(t - 50). Only opposite signs
+            # give a negative root. Set u² = -B/(6C) and rationalize
+            # 25 - sqrt(625 + u²) to avoid cancellation and squaring B or C.
+            u = math.sqrt(abs(self.b)) / math.sqrt(6.0) / math.sqrt(abs(self.c))
+            if math.isfinite(u):  # Otherwise the root lies below any finite interval.
+                t = -u * (u / (25.0 + math.hypot(25.0, u)))
+                if minimum_c < t < min(0.0, maximum_c):
+                    candidates.append(t)
+        try:
+            slopes = [self._resistance_ratio_slope_unchecked(t) for t in candidates]
+        except OverflowError as exc:
+            raise ValueError("Curve slope must remain finite") from exc
+        if not all(math.isfinite(slope) for slope in slopes):
+            raise ValueError("Curve slope must remain finite")
+        if min(slopes) <= 0.0:
+            raise ValueError(
+                "Curve must be strictly increasing over its supported range"
+            )
+        return min(slopes), max(slopes)
 
     def _resistance_ratio_slope_unchecked(
         self,
@@ -501,6 +508,44 @@ def _polynomial_roots_in_interval(
     return _deduplicate_sorted_roots(roots)
 
 
+def _validated_polynomial_slope_bounds(
+    coefficients: tuple[float, ...],
+    lower_x: float,
+    upper_x: float,
+    *,
+    piecewise: bool,
+) -> tuple[float, float]:
+    """Validate one ratio polynomial and retain its analytical slope range."""
+    label = "Piecewise polynomial" if piecewise else "Polynomial"
+    derivative = _polynomial_derivative(coefficients)
+    try:
+        lower_ratio = _polynomial_value(coefficients, lower_x)
+        upper_ratio = _polynomial_value(coefficients, upper_x)
+        extrema = _polynomial_roots_in_interval(
+            _polynomial_derivative(derivative), lower_x, upper_x
+        )
+        slopes = [
+            _polynomial_value(derivative, x) for x in (lower_x, *extrema, upper_x)
+        ]
+    except OverflowError as exc:
+        raise ValueError(f"{label} calculations must remain finite") from exc
+
+    if not math.isfinite(lower_ratio) or not math.isfinite(upper_ratio):
+        raise ValueError(f"{label} resistance ratio must remain finite")
+    if lower_ratio <= 0.0:
+        raise ValueError(f"{label} resistance ratio must remain positive")
+    if not all(math.isfinite(slope) for slope in slopes):
+        raise ValueError(f"{label} slope must remain finite")
+    if min(slopes) <= 0.0:
+        subject = (
+            "Piecewise polynomial segment" if piecewise else "Polynomial RTD curve"
+        )
+        raise ValueError(
+            f"{subject} must be strictly increasing over its supported range"
+        )
+    return min(slopes), max(slopes)
+
+
 @dataclass(frozen=True, slots=True)
 class PolynomialRTDSegment:
     """One normalized polynomial segment of a piecewise RTD characteristic.
@@ -520,6 +565,7 @@ class PolynomialRTDSegment:
     maximum_temperature_c: float
     coefficients: tuple[float, ...]
     temperature_origin_c: float = 0.0
+    _slope_bounds: tuple[float, float] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         minimum_temperature_c = _as_float(
@@ -562,7 +608,13 @@ class PolynomialRTDSegment:
         object.__setattr__(self, "maximum_temperature_c", maximum_temperature_c)
         object.__setattr__(self, "temperature_origin_c", temperature_origin_c)
         object.__setattr__(self, "coefficients", coefficients)
-        self._validate_shape()
+        bounds = _validated_polynomial_slope_bounds(
+            coefficients,
+            minimum_temperature_c - temperature_origin_c,
+            maximum_temperature_c - temperature_origin_c,
+            piecewise=True,
+        )
+        object.__setattr__(self, "_slope_bounds", bounds)
 
     def resistance_ratio_unchecked(self, temperature_c: float) -> float:
         """Evaluate this source segment without range routing."""
@@ -574,47 +626,6 @@ class PolynomialRTDSegment:
         x = temperature_c - self.temperature_origin_c
         slope_coefficients = _polynomial_derivative(self.coefficients)
         return _polynomial_value(slope_coefficients, x)
-
-    def _validate_shape(self) -> None:
-        lower_x = self.minimum_temperature_c - self.temperature_origin_c
-        upper_x = self.maximum_temperature_c - self.temperature_origin_c
-        slope_coefficients = _polynomial_derivative(self.coefficients)
-        second_derivative_coefficients = _polynomial_derivative(slope_coefficients)
-
-        try:
-            minimum_ratio = _polynomial_value(self.coefficients, lower_x)
-            maximum_ratio = _polynomial_value(self.coefficients, upper_x)
-            slope_extrema_x = _polynomial_roots_in_interval(
-                second_derivative_coefficients,
-                lower_x,
-                upper_x,
-            )
-        except OverflowError as exc:
-            raise ValueError(
-                "Piecewise polynomial calculations must remain finite"
-            ) from exc
-
-        if not math.isfinite(minimum_ratio) or not math.isfinite(maximum_ratio):
-            raise ValueError("Piecewise polynomial resistance ratio must remain finite")
-        if minimum_ratio <= 0.0:
-            raise ValueError(
-                "Piecewise polynomial resistance ratio must remain positive"
-            )
-
-        for x in (lower_x, *slope_extrema_x, upper_x):
-            try:
-                slope = _polynomial_value(slope_coefficients, x)
-            except OverflowError as exc:
-                raise ValueError(
-                    "Piecewise polynomial slope must remain finite"
-                ) from exc
-            if not math.isfinite(slope):
-                raise ValueError("Piecewise polynomial slope must remain finite")
-            if slope <= 0.0:
-                raise ValueError(
-                    "Piecewise polynomial segment must be strictly increasing "
-                    "over its supported range"
-                )
 
 
 @dataclass(frozen=True, slots=True)
@@ -809,6 +820,31 @@ class PiecewisePolynomialRTDCurve:
         index = self._segment_index_for_temperature(temperature)
         return self._resistance_ratio_unchecked(index, temperature)
 
+    def resistance_ratio_slope_bounds(
+        self, minimum_c: float, maximum_c: float
+    ) -> tuple[float, float]:
+        """Include both sides of joins. Stitching adds only constant offsets."""
+        smallest, largest = math.inf, -math.inf
+        for segment in self.segments:
+            lower = max(minimum_c, segment.minimum_temperature_c)
+            upper = min(maximum_c, segment.maximum_temperature_c)
+            if lower > upper or segment.maximum_temperature_c <= minimum_c:
+                continue
+            if (
+                lower == segment.minimum_temperature_c
+                and upper == segment.maximum_temperature_c
+            ):
+                low, high = segment._slope_bounds
+            else:
+                low, high = _validated_polynomial_slope_bounds(
+                    segment.coefficients,
+                    lower - segment.temperature_origin_c,
+                    upper - segment.temperature_origin_c,
+                    piecewise=True,
+                )
+            smallest, largest = min(smallest, low), max(largest, high)
+        return smallest, largest
+
     def resistance_ratio_slope(self, temperature_c: float) -> float:
         """Return the active segment's analytical slope d(R/Rref)/dT."""
         temperature = _as_float(temperature_c, name="Temperature")
@@ -951,6 +987,8 @@ class PolynomialRTDCurve:
     minimum_temperature_c: float
     maximum_temperature_c: float
 
+    _slope_bounds: tuple[float, float] = field(init=False, repr=False, compare=False)
+
     def __post_init__(self) -> None:
         coefficients = tuple(
             _as_float(value, name=f"Polynomial coefficient c{index}")
@@ -990,7 +1028,29 @@ class PolynomialRTDCurve:
         object.__setattr__(self, "reference_temperature_c", reference_temperature_c)
         object.__setattr__(self, "minimum_temperature_c", minimum_temperature_c)
         object.__setattr__(self, "maximum_temperature_c", maximum_temperature_c)
-        self._validate_curve_shape()
+        bounds = _validated_polynomial_slope_bounds(
+            (1.0, *coefficients),
+            minimum_temperature_c - reference_temperature_c,
+            maximum_temperature_c - reference_temperature_c,
+            piecewise=False,
+        )
+        object.__setattr__(self, "_slope_bounds", bounds)
+
+    def resistance_ratio_slope_bounds(
+        self, minimum_c: float, maximum_c: float
+    ) -> tuple[float, float]:
+        """Reuse shape validation for the full range, the usual case."""
+        if (
+            minimum_c == self.minimum_temperature_c
+            and maximum_c == self.maximum_temperature_c
+        ):
+            return self._slope_bounds
+        return _validated_polynomial_slope_bounds(
+            (1.0, *self.coefficients),
+            minimum_c - self.reference_temperature_c,
+            maximum_c - self.reference_temperature_c,
+            piecewise=False,
+        )
 
     def resistance_ratio(self, temperature_c: float) -> float:
         """Return the normalized resistance ratio R(T) / Rref."""
@@ -1052,42 +1112,6 @@ class PolynomialRTDCurve:
         ratio_coefficients = (1.0, *self.coefficients)
         slope_coefficients = _polynomial_derivative(ratio_coefficients)
         return _polynomial_value(slope_coefficients, x)
-
-    def _validate_curve_shape(self) -> None:
-        lower_x = self.minimum_temperature_c - self.reference_temperature_c
-        upper_x = self.maximum_temperature_c - self.reference_temperature_c
-        ratio_coefficients = (1.0, *self.coefficients)
-        slope_coefficients = _polynomial_derivative(ratio_coefficients)
-        second_derivative_coefficients = _polynomial_derivative(slope_coefficients)
-
-        try:
-            minimum_ratio = _polynomial_value(ratio_coefficients, lower_x)
-            maximum_ratio = _polynomial_value(ratio_coefficients, upper_x)
-            slope_extrema_x = _polynomial_roots_in_interval(
-                second_derivative_coefficients,
-                lower_x,
-                upper_x,
-            )
-        except OverflowError as exc:
-            raise ValueError("Polynomial calculations must remain finite") from exc
-
-        if not math.isfinite(minimum_ratio) or not math.isfinite(maximum_ratio):
-            raise ValueError("Polynomial resistance ratio must remain finite")
-        if minimum_ratio <= 0.0:
-            raise ValueError("Polynomial resistance ratio must remain positive")
-
-        for x in (lower_x, *slope_extrema_x, upper_x):
-            try:
-                slope = _polynomial_value(slope_coefficients, x)
-            except OverflowError as exc:
-                raise ValueError("Polynomial slope must remain finite") from exc
-            if not math.isfinite(slope):
-                raise ValueError("Polynomial slope must remain finite")
-            if slope <= 0.0:
-                raise ValueError(
-                    "Polynomial RTD curve must be strictly increasing over "
-                    "its supported range"
-                )
 
     def _validate_temperature(self, temperature_c: float) -> None:
         if not math.isfinite(temperature_c):

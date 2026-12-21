@@ -319,6 +319,7 @@ def test_tabulated_round_trip_preserves_source_rows_and_local_behavior() -> None
         (2**53, 100, 2**53 + 1, 101),  # distinct integers collapse in binary64
         (0, 100, math.ulp(0.0), 101),  # infinite slope
         (0, 1, 1e308, math.nextafter(1.0, math.inf)),  # slope rounds to zero
+        (0, 1, 1e308, 1.25),  # slope is finite and positive, reciprocal overflows
     ],
 )
 def test_tabulated_loader_rejects_invalid_intervals(
@@ -639,6 +640,21 @@ def test_portable_rejects_unrepresentable_scaled_model(r0_ohms: float) -> None:
         IEC60751RTDModel(100.0)
     )
     artifact["definition"]["reference_resistance_ohms"] = r0_ohms
+    with pytest.raises(
+        InvalidPortableModelDefinitionError, match="scientifically invalid"
+    ):
+        portable.model_from_portable_definition(artifact)
+
+
+def test_portable_rejects_interior_scaled_sensitivity_overflow() -> None:
+    model = PolynomialRTDModel(
+        reference_resistance_ohms=100,
+        coefficients=(2.0, 0.0, -40.0),
+        minimum_temperature_c=-0.1,
+        maximum_temperature_c=0.1,
+    )
+    artifact: dict[str, Any] = portable.model_to_portable_definition(model)
+    artifact["definition"]["reference_resistance_ohms"] = 1e308
     with pytest.raises(
         InvalidPortableModelDefinitionError, match="scientifically invalid"
     ):

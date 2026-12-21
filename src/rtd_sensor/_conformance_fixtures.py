@@ -187,6 +187,13 @@ TABULATED_FIXTURES = (
         "invalid_model",
         ((0.0, 0.0), (10.0, 5.0)),
     ),
+    TabulatedFixture(
+        "tabulated_reciprocal_overflow",
+        "Reject a finite positive interval slope whose reciprocal overflows.",
+        "invalid_model",
+        ((0.0, 1.0), (1e308, 1.25)),
+        source_precision="Synthetic binary64 range test",
+    ),
 )
 
 

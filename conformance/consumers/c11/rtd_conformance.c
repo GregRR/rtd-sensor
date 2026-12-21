@@ -51,7 +51,7 @@ rtd_conformance_status rtd_validate_table(const rtd_table *table) {
                 return RTD_CONFORMANCE_INVALID_MODEL;
             }
             slope = table_slope(p - 1);
-            if (!isfinite(slope) || slope <= 0.0) {
+            if (!isfinite(slope) || slope <= 0.0 || !isfinite(1.0 / slope)) {
                 return RTD_CONFORMANCE_INVALID_MODEL;
             }
         }

@@ -45,6 +45,8 @@ That choice is deliberate:
 Points must be ordered with strictly increasing temperature and strictly
 increasing resistance. A non-monotonic table cannot provide one unambiguous
 resistance-to-temperature inverse and is rejected.
+Every interval must also have a finite positive slope and a finite positive
+reciprocal. An extremely small positive slope can make `dT/dR` overflow.
 
 ## No extrapolation
 

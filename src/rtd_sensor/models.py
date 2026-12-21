@@ -34,6 +34,7 @@ from ._curves import PolynomialRTDSegment as _PolynomialRTDSegment
 from ._models import RTDModel as _RTDModel
 from ._protocols import RTDModel
 from ._validation import as_float as _as_float
+from ._validation import sensitivity_is_representable as _sensitivity_is_representable
 from .exceptions import InvalidRTDModelError, RTDOutOfRangeError
 
 __all__ = [
@@ -811,9 +812,10 @@ class TabulatedRTDModel:
             temperature_span = upper.temperature_c - lower.temperature_c
             resistance_span = upper.resistance_ohms - lower.resistance_ohms
             slope = resistance_span / temperature_span
-            if not math.isfinite(slope) or slope <= 0.0:
+            if not _sensitivity_is_representable(slope):
                 raise InvalidRTDModelError(
-                    "Tabulated interpolation slope must remain finite and positive"
+                    "Tabulated interpolation slope and its reciprocal must remain "
+                    "finite and positive"
                 )
             slopes.append(slope)
 

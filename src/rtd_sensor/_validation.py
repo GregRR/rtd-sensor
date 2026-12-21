@@ -6,7 +6,13 @@
 
 from __future__ import annotations
 
+import math
 from typing import SupportsFloat, SupportsIndex
+
+
+def sensitivity_is_representable(slope: float) -> bool:
+    """Both dR/dT and its reciprocal must be finite and positive."""
+    return math.isfinite(slope) and slope > 0.0 and math.isfinite(1.0 / slope)
 
 
 def as_float(

@@ -60,8 +60,8 @@
     },
     {
       "path": "tabulated-fixtures.json",
-      "sha256": "3297680603228bb7a536fddf2ef282acd68e985139b9aa4a96e301e1b47852bc",
-      "size_bytes": 6031
+      "sha256": "16c8dff43c3b36f4f438bec627063c834cca1a862e3764f378d7a8a5be94c13c",
+      "size_bytes": 6587
     },
     {
       "path": "vectors/builtin-resistance-to-temperature-status.json",

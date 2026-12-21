@@ -13,6 +13,8 @@ from rtd_sensor.exceptions import InvalidRTDModelError
 from rtd_sensor.models import (
     CallendarVanDusenRTDModel,
     IEC60751RTDModel,
+    PiecewisePolynomialRTDModel,
+    PiecewisePolynomialSegment,
     PolynomialRTDModel,
 )
 
@@ -121,6 +123,145 @@ def test_model_scaling_check_uses_declared_narrowed_range() -> None:
     assert model.celsius_to_resistance(0.0) == 1e308
     assert model.resistance_to_celsius(1e308) == 0.0
     assert math.isfinite(model.temperature_sensitivity_celsius_per_ohm(0.0))
+
+
+def test_iec_scaled_reciprocal_uses_only_declared_slope_range() -> None:
+    # The reciprocal overflows at 850 °C but stays finite below zero.
+    with pytest.raises(InvalidRTDModelError, match="sensitivity"):
+        IEC60751RTDModel(r0_ohms=1.6e-306)
+    model = IEC60751RTDModel(r0_ohms=1.6e-306, maximum_temperature_c=0)
+    assert math.isfinite(model.temperature_sensitivity_celsius_per_ohm(0))
+
+
+def test_scaled_sensitivity_checks_multiple_stationary_points() -> None:
+    # r'(x) = 1 + 400x² - 40000x⁴ is 1 at both endpoints and the origin.
+    # It reaches 2 at x = ±sqrt(0.005), overflowing only away from all three.
+    with pytest.raises(InvalidRTDModelError, match="sensitivity"):
+        PolynomialRTDModel(
+            reference_resistance_ohms=1e308,
+            coefficients=(1.0, 0.0, 400 / 3, 0.0, -8000.0),
+            minimum_temperature_c=-0.1,
+            maximum_temperature_c=0.1,
+        )
+
+
+@pytest.mark.parametrize("piecewise", [False, True])
+@pytest.mark.parametrize(
+    ("coefficients", "invalid_scale", "valid_scale"),
+    [
+        # r'(x) = 2 - 120x². Both endpoints are safe, the peak overflows.
+        ((2.0, 0.0, -40.0), 1e308, 8e307),
+        # r'(x) = 0.4 + 60x². At the minimum only the reciprocal overflows.
+        ((0.4, 0.0, 20.0), 1e-308, 2e-308),
+    ],
+)
+def test_polynomial_scaling_checks_interior_slope_extrema(
+    piecewise: bool,
+    coefficients: tuple[float, ...],
+    invalid_scale: float,
+    valid_scale: float,
+) -> None:
+    # The stationary point is neither the interval midpoint nor zero Celsius.
+    origin = 12.5
+    lower, upper = origin - 0.1, origin + 0.09
+
+    def build(scale: float) -> PolynomialRTDModel | PiecewisePolynomialRTDModel:
+        if piecewise:
+            return PiecewisePolynomialRTDModel(
+                reference_resistance_ohms=scale,
+                reference_temperature_c=origin,
+                segments=(
+                    PiecewisePolynomialSegment(
+                        minimum_temperature_c=lower,
+                        maximum_temperature_c=upper,
+                        temperature_origin_c=origin,
+                        coefficients=(1.0, *coefficients),
+                    ),
+                ),
+            )
+        return PolynomialRTDModel(
+            reference_resistance_ohms=scale,
+            reference_temperature_c=origin,
+            coefficients=coefficients,
+            minimum_temperature_c=lower,
+            maximum_temperature_c=upper,
+        )
+
+    with pytest.raises(InvalidRTDModelError, match="sensitivity"):
+        build(invalid_scale)
+    model = build(valid_scale)
+    assert (
+        model.resistance_sensitivity_ohms_per_celsius(origin)
+        == valid_scale * coefficients[0]
+    )
+    assert math.isfinite(model.temperature_sensitivity_celsius_per_ohm(origin))
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "c", "scale"),
+    [
+        (1.5, -10.0, 0.65, 1e308),
+        (0.8, 8.0, -0.53, 1e-308),
+        # Same scaled slope, but squaring the raw coefficients underflows.
+        (0.8e-200, 8e-200, -0.53e-200, 1e-108),
+    ],
+)
+def test_cvd_scaling_checks_negative_branch_extremum(
+    a: float, b: float, c: float, scale: float
+) -> None:
+    # An interior witness suffices to prove each failure independently of
+    # the production quadratic solver for the exact extremum.
+    def usable(t: float) -> bool:
+        slope = scale * (a + 2 * b * t + c * t**2 * (4 * t - 300))
+        return math.isfinite(slope) and slope > 0 and math.isfinite(1 / slope)
+
+    assert usable(-0.1) and usable(0) and not usable(-0.05)
+    with pytest.raises(InvalidRTDModelError, match="sensitivity"):
+        CallendarVanDusenRTDModel(
+            r0_ohms=scale,
+            a=a,
+            b=b,
+            c=c,
+            minimum_temperature_c=-0.1,
+            maximum_temperature_c=0,
+        )
+
+
+def test_cvd_extremum_survives_large_finite_coefficients() -> None:
+    # Squaring 600C would overflow even though both sensitivities are finite.
+    model = CallendarVanDusenRTDModel(
+        r0_ohms=8e247,
+        a=1.5e60,
+        b=-1e121,
+        c=6.5e179,
+        minimum_temperature_c=-1e-61,
+        maximum_temperature_c=0,
+    )
+    assert model.resistance_sensitivity_ohms_per_celsius(-5e-62) == pytest.approx(
+        8e307 * (1.5 + 1 - 0.4875)
+    )
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_scaled_sensitivity_checks_both_piecewise_join_limits(side: str) -> None:
+    # Slopes rise from 1 to 2 on the left or fall from 2 to 1 on the
+    # right. Both outer endpoints are safe with the chosen reference.
+    left = (1.0, 2.0, 5.0) if side == "left" else (1.0, 1.0)
+    right = (1.0, 2.0, -5.0) if side == "right" else (1.0, 1.0)
+    segments = (
+        PiecewisePolynomialSegment(
+            minimum_temperature_c=-0.1, maximum_temperature_c=0, coefficients=left
+        ),
+        PiecewisePolynomialSegment(
+            minimum_temperature_c=0, maximum_temperature_c=0.1, coefficients=right
+        ),
+    )
+    with pytest.raises(InvalidRTDModelError, match="sensitivity"):
+        PiecewisePolynomialRTDModel(reference_resistance_ohms=1e308, segments=segments)
+    model = PiecewisePolynomialRTDModel(
+        reference_resistance_ohms=8e307, segments=segments
+    )
+    assert model.resistance_sensitivity_ohms_per_celsius(0) == 8e307 * right[1]
 
 
 @pytest.mark.parametrize(

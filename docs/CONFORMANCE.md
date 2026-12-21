@@ -682,8 +682,9 @@ For each fixture, check `expected_status` before conversion. A valid `definition
 uses the [portable table fields](../portable/README.md#tabulated-models).
 At least two finite rows are required. Both coordinates must increase strictly
 in source order, all resistances must be positive, and each interval must have
-a finite positive slope. Reject invalid definitions without sorting, merging
-or repairing rows. The catalog schema permits deliberately invalid cases.
+a finite positive slope and a finite positive reciprocal. Reject invalid
+definitions without sorting, merging or repairing rows. The catalog schema
+permits deliberately invalid cases.
 `source_precision` describes the synthetic source resolution. Never round
 intermediate results or adjust acceptance limits using this note.
 

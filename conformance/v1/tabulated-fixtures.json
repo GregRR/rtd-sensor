@@ -219,6 +219,25 @@
       "fixture_id": "tabulated_nonpositive",
       "fixture_purpose": "Reject a zero source resistance.",
       "source_precision": "1 °C, 0.1 Ω"
+    },
+    {
+      "definition": {
+        "interpolation_method": "linear",
+        "points": [
+          {
+            "resistance_ohms": 1.0,
+            "temperature_c": 0.0
+          },
+          {
+            "resistance_ohms": 1.25,
+            "temperature_c": 1e+308
+          }
+        ]
+      },
+      "expected_status": "invalid_model",
+      "fixture_id": "tabulated_reciprocal_overflow",
+      "fixture_purpose": "Reject a finite positive interval slope whose reciprocal overflows.",
+      "source_precision": "Synthetic binary64 range test"
     }
   ],
   "format_version": 1,

@@ -53,6 +53,11 @@ current loader reconstructs only `iec60751_pt385`. Schema validation
 therefore establishes structural validity, not support by a particular loader or
 scientific validity of the resulting model.
 
+Reconstruction checks that resistance and both local sensitivities remain
+finite and positive across the declared range. For normalized curves this
+includes scaling the interior slope extrema by the reference resistance
+and checking both sides of piecewise joins.
+
 `format_version` is an integer-valued JSON number. JSON Schema treats `1` and
 `1.0` as the same integer-valued number, and the Python loader accepts both as
 version 1. Boolean values are never accepted as version numbers.
@@ -92,7 +97,8 @@ An illustrative table with two different interval slopes looks like this.
 
 Keep at least two points in source order. Temperatures and positive
 resistances must increase strictly after decoding. For each adjacent pair,
-compute `s = (R1 - R0) / (T1 - T0)` and require a finite positive slope.
+compute `s = (R1 - R0) / (T1 - T0)` and require both `s` and `1 / s`
+to be finite and positive.
 Return source values exactly at knots. Between knots use `R0 + s * (T - T0)`
 and `T0 + (R - R0) / s` for the inverse. Reject extrapolation in both directions.
 The local sensitivities are `s` and `1 / s`. At an interior knot use the

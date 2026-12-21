@@ -53,6 +53,8 @@ bounded inverse across the full range.
 
 At an interior boundary, the temperature belongs to the segment on its right.
 Sensitivity at that boundary therefore also uses the right-hand segment slope.
+Construction checks both sides of each join and each segment's interior
+slope extrema so that `dR/dT` and `dT/dR` remain finite and positive.
 
 ## Small published join mismatches
 

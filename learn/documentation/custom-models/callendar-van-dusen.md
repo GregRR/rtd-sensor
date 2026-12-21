@@ -50,6 +50,10 @@ must remain:
 - positive in resistance; and
 - strictly increasing so the inverse conversion is well defined.
 
+The model checks that both `dR/dT` and `dT/dR` remain finite and positive
+after scaling by `R0`. Below zero, the steepest or shallowest slope can
+occur inside the range.
+
 Invalid definitions raise `InvalidRTDModelError` rather than creating a model
 that may later return ambiguous temperatures.
 
