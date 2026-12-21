@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Sequence
 from dataclasses import FrozenInstanceError, replace
 from decimal import Decimal, localcontext
@@ -2587,6 +2588,122 @@ def test_cancellation_requires_valid_consistent_frozen_factors() -> None:
             _sensitivity_weighted_trace_objective(
                 score.covariance, replace(moment, gauss_factor=corrupted)
             )
+
+
+def _uniform_priorities(
+    density: float, parts: int, half_width: float = 1.0
+) -> tuple[OperatingPriorityInterval, ...]:
+    step = 2 * half_width / parts
+    return tuple(
+        OperatingPriorityInterval(
+            i * step - half_width, (i + 1) * step - half_width, density
+        )
+        for i in range(parts)
+    )
+
+
+@pytest.mark.parametrize("parts", [1, 2, 4])
+def test_priority_mass_overflow_has_one_error_across_planners(parts: int) -> None:
+    # The unsplit product overflows. Splitting makes the individual products
+    # finite, but their sum still exceeds the binary64 evidence range.
+    priorities = _uniform_priorities(1e308, parts)
+    candidates = [CalibrationRun(-1, 1), CalibrationRun(1, 1)]
+    model = _ConstantSensitivityModel(1)
+    message = "Operating-priority normalization is not finitely representable"
+    with pytest.raises(RTDExperimentDesignError, match=message):
+        _unit_range_plan(candidates[:1], candidates, priorities=priorities, model=model)
+    with pytest.raises(RTDExperimentDesignError, match=message):
+        _complete_unit_plan(candidates, 2, priorities=priorities, model=model)
+    with pytest.raises(RTDExperimentDesignError, match=message):
+        _unit_budget_profile(candidates, 2, 3, priorities=priorities, model=model)
+    assert not model.evaluated_temperatures
+
+
+@pytest.mark.parametrize("density", [math.ulp(0.0), sys.float_info.max / 2])
+@pytest.mark.parametrize("parts", [1, 2, 4])
+def test_representable_extreme_priority_mass_preserves_linear_design(
+    density: float, parts: int
+) -> None:
+    # With four pieces, half a minimum subnormal rounds to zero on each
+    # piece. The complete priority mass is still exactly representable.
+    priorities = _uniform_priorities(density, parts)
+    candidates = [CalibrationRun(-1, 1), CalibrationRun(1, 1)]
+    plan = _complete_unit_plan(candidates, 2, priorities=priorities)
+    moment = plan.evidence.moment
+    assert moment.priority_intervals == priorities
+    assert moment.priority_normalization_c == 2 * density
+    assert moment.accepted_subinterval_count == parts
+    assert plan.objective_variance_c2 == pytest.approx(2 / 3, rel=1e-14)
+
+
+def test_priority_mass_recovers_from_rounded_product_overflow_in_sum() -> None:
+    # The two rounded products sum to an overflow. Rounding only after
+    # summing their exact values gives the largest finite binary64 number.
+    low, high = 4.853771464128252e307, 1.587962269128379e308
+    with localcontext() as context:
+        context.prec = 350
+        exact = Decimal.from_float(low) * Decimal("1.25") + Decimal.from_float(
+            high
+        ) * Decimal("0.75")
+    assert float(exact) == sys.float_info.max
+    plan = _complete_unit_plan(
+        [CalibrationRun(-1, 1), CalibrationRun(1, 1)],
+        2,
+        priorities=(
+            OperatingPriorityInterval(-1, 0.25, low),
+            OperatingPriorityInterval(0.25, 1, high),
+        ),
+    )
+    assert plan.evidence.moment.priority_normalization_c == float(exact)
+
+
+def test_unrepresentable_positive_priority_mass_cannot_be_reported_as_zero() -> None:
+    model = _ConstantSensitivityModel(1)
+    with pytest.raises(RTDExperimentDesignError, match="priority normalization"):
+        _complete_unit_plan(
+            [CalibrationRun(-1, 1), CalibrationRun(1, 1)],
+            2,
+            model=model,
+            priorities=(
+                OperatingPriorityInterval(-1, -0.5, math.ulp(0.0)),
+                OperatingPriorityInterval(-0.5, 1, 0),
+            ),
+        )
+    assert not model.evaluated_temperatures
+
+
+@pytest.mark.parametrize("parts", [1, 2, 4])
+def test_moment_sum_overflow_is_a_planning_error(parts: int) -> None:
+    # The unnormalized integral of (2.1e153 * T)² over [-4, 4] exceeds
+    # binary64. Each half is finite, so splitting shifts failure to fsum.
+    with pytest.raises(RTDExperimentDesignError, match="moment matrix") as caught:
+        _sensitivity_weighted_moment_matrix(
+            _ConstantSensitivityModel(2.1e153),
+            degree=1,
+            fitted_minimum_temperature_c=-4,
+            fitted_maximum_temperature_c=4,
+            nominal_minimum_temperature_c=-4,
+            nominal_maximum_temperature_c=4,
+            priority_intervals=_uniform_priorities(1, parts, half_width=4),
+        )
+    if parts > 1:
+        assert isinstance(caught.value.__cause__, OverflowError)
+
+
+def test_priority_normalization_preserves_third_party_overflow() -> None:
+    failure = OverflowError("nominal model overflow")
+
+    class FailingModel(_ConstantSensitivityModel):
+        def temperature_sensitivity_celsius_per_ohm(
+            self, temperature_c: float
+        ) -> float:
+            raise failure
+
+    with pytest.raises(OverflowError) as caught:
+        _complete_unit_plan(
+            [CalibrationRun(-1, 1), CalibrationRun(1, 1)], 2, model=FailingModel(1)
+        )
+    assert caught.value is failure
 
 
 def test_priority_rescaling_cannot_silently_drop_positive_mass() -> None:

@@ -14,6 +14,7 @@ import math
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from types import ModuleType
 from typing import Literal
 
@@ -832,11 +833,36 @@ def _sensitivity_weighted_moment_matrix(
 def _priority_normalization(
     priorities: tuple[OperatingPriorityInterval, ...], densities: tuple[float, ...]
 ) -> float:
+    """Sum w ΔT directly, resolving range-boundary rounding before rejecting W."""
     try:
         total = math.fsum(
             weight * (interval.maximum_temperature_c - interval.minimum_temperature_c)
             for interval, weight in zip(priorities, densities, strict=True)
         )
+    except OverflowError:
+        # Rounding the individual products can push a finite total over the limit.
+        return _exact_priority_normalization(priorities, densities)
+    if sys.float_info.min <= total < sys.float_info.max:
+        return total
+    # Tiny products can round to zero separately even when W is representable.
+    return _exact_priority_normalization(priorities, densities)
+
+
+def _exact_priority_normalization(
+    priorities: tuple[OperatingPriorityInterval, ...], densities: tuple[float, ...]
+) -> float:
+    """Round once from the exact binary64 inputs, including interval endpoints."""
+    mass = sum(
+        Fraction(weight)
+        * (
+            Fraction(interval.maximum_temperature_c)
+            - Fraction(interval.minimum_temperature_c)
+        )
+        for interval, weight in zip(priorities, densities, strict=True)
+        if weight
+    )
+    try:
+        total = float(mass)
     except OverflowError as error:
         raise RTDExperimentDesignError(
             "Operating-priority normalization is not finitely representable"
@@ -993,8 +1019,15 @@ def _integrate_moment(
     ):
         raise RTDExperimentDesignError("Moment factors are not finitely representable")
 
-    upper_values = tuple(math.fsum(terms) / normalization for terms in value_terms)
-    upper_errors = tuple(math.fsum(terms) / normalization for terms in error_terms)
+    # A single leaf can overflow to infinity, while the same integral split
+    # over finite leaves can raise in fsum. Keep model calls outside this guard.
+    try:
+        upper_values = tuple(math.fsum(terms) / normalization for terms in value_terms)
+        upper_errors = tuple(math.fsum(terms) / normalization for terms in error_terms)
+    except (OverflowError, ValueError) as error:
+        raise RTDExperimentDesignError(
+            "Sensitivity-weighted moment matrix is not finitely representable"
+        ) from error
     if not all(math.isfinite(value) for value in (*upper_values, *upper_errors)):
         raise RTDExperimentDesignError(
             "Sensitivity-weighted moment matrix is not finitely representable"

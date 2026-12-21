@@ -83,6 +83,15 @@ constraints. The request retains the midpoint as `planning_reference_temperature
 | `priority_intervals` | Ordered partition of the fitted range with positive widths, no gaps or overlaps, finite nonnegative densities per °C and at least one positive density. |
 | `sensitivity_breakpoints_c` | Strictly increasing interior points of the nominal domain where the sensitivity formula or continuity changes. Package model boundaries are detected automatically. |
 
+The planner scales priorities by their largest density for integration.
+`moment.priority_normalization_c` records the original sum of density
+times interval width. If that total overflows or rounds to zero, planning
+raises `RTDExperimentDesignError`. Rescale all densities by the same
+positive factor to keep the total representable while preserving their
+ratios. For example, a uniform density of 1 gives the same priority to
+each temperature as a uniform density of `1e308` over −1 to 1 °C, and its
+total is 2.
+
 Pass the model separately. Built-in modules, catalog models, configurable
 models and objects satisfying `uncertainty.RTDUncertaintyModel` are supported.
 For third-party models the caller asserts finite positive `dT/dR` throughout

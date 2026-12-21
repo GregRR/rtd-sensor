@@ -2128,14 +2128,31 @@ The normalization
 W = sum_k weight_k * interval_width_k
 ```
 
-is evaluated directly from the piecewise-constant priority partition using
-``math.fsum`` and retained with the original densities. Before quadrature,
-divide every density by the maximum density, then compute the matching
-scaled normalization. This common factor cancels between numerator and
-denominator. Identical density ratios now give identical integrands before
-rounding. A positive density that would round to zero fails explicitly.
-Both the integrated matrix and its error estimates use the same scaled
-normalization.
+is retained as `priority_normalization_c` alongside the original densities.
+Before quadrature, divide every density by the maximum density and compute
+the matching scaled normalization. This common factor cancels between
+numerator and denominator. Identical density ratios give identical integrands
+before rounding. A positive density that would round to zero fails explicitly.
+Both the integrated matrix and its error estimates use the scaled normalization.
+
+Compute each normalization directly from its own densities and widths.
+Reconstructing the original `W` by multiplying the scaled sum by the maximum
+density can overflow after rounding even when the original sum fits.
+The usual calculation uses `math.fsum`. If that sum overflows, reaches the
+largest finite binary64 value, or falls below the smallest normal value,
+recompute the widths, products and sum as exact fractions of the supplied
+binary64 values and round the total once. For example, a uniform density
+of `2⁻¹⁰⁷⁴` on `[−1, 1]` has total mass `2⁻¹⁰⁷³`. Splitting it into four
+equal intervals would round each product to zero before summation.
+
+Both normalizations must be finite and positive in binary64. A density
+of `1e308` on `[−1, 1]` gives an unrepresentable original `W` whether the
+partition contains one interval or two. All three planners raise
+`RTDExperimentDesignError` before sampling sensitivity in this case.
+The same exception covers overflow when accumulating accepted quadrature
+contributions, whether a single contribution is infinite or the sum of
+finite contributions overflows. The arithmetic guards exclude calls to
+third-party models so their original exceptions reach the caller.
 
 The integrator has a finite deterministic implementation resource guard. Failure to
 meet the fixed numerical target within that budget is a planning failure. The
