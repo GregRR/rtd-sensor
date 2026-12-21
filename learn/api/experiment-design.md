@@ -90,6 +90,13 @@ the declared domain and continuity between declared breakpoints. Only evaluated
 values are checked. Each call captures fresh numerical evidence, so use a
 consistent nominal model when comparing independent calls.
 
+**Subclasses of package models follow the third-party rules.** Declare the
+domain and all sensitivity breakpoints for the characteristic you actually
+use, even if the subclass inherits its parent's methods unchanged. The
+planner calls `temperature_sensitivity_celsius_per_ohm` for scoring and
+leaves `moment.analytical_pieces` as `None`. The objective, RMS and run
+recommendations remain available. The maximum has status `not_established`.
+
 ## Operations
 
 ### `plan_complete_design(model, request, *, run_count)`
@@ -165,6 +172,11 @@ stores that slope in `upper_endpoint_sensitivity_ohms_per_celsius`. Its polynomi
 gives the slope approaching from the left. When the slopes differ, check
 `location.side` to see whether the maximum occurs at the `point` or is
 approached as a `left_limit`. The isolated point carries no integration weight.
+
+An established maximum must cover the weighted RMS standard uncertainty
+within a relative numerical allowance of `5e-7`. A larger shortfall raises
+`RTDExperimentDesignError`. This check runs after selection and leaves
+the exact ranking and tie rules unchanged.
 
 The criterion is **sensitivity-weighted I-optimality**. It minimizes
 priority-weighted mean fitted-curve temperature variance over a continuous

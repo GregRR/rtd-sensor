@@ -8,23 +8,14 @@ from __future__ import annotations
 
 import inspect
 import math
-from dataclasses import FrozenInstanceError, fields, is_dataclass
+from dataclasses import FrozenInstanceError, fields, is_dataclass, replace
 from decimal import localcontext
 from typing import get_args, get_type_hints
 
 import pytest
 
-from rtd_sensor import (
-    catalog,
-    exceptions,
-    fitting,
-    ni120,
-    ni1000,
-    ni1000_tk5000,
-    pt100,
-    pt500,
-    pt1000,
-)
+import rtd_sensor
+from rtd_sensor import catalog, exceptions, fitting, models, pt100
 from rtd_sensor import experiment_design as ed
 from rtd_sensor.uncertainty import RTDUncertaintyModel
 
@@ -156,20 +147,9 @@ def test_priority_interval_validates_at_construction(
         ed.OperatingPriorityInterval(lower, upper, density)
 
 
-@pytest.mark.parametrize(
-    "key, model",
-    [
-        ("pt100", pt100),
-        ("pt500", pt500),
-        ("pt1000", pt1000),
-        ("ni1000", ni1000),
-        ("ni1000_tk5000", ni1000_tk5000),
-        ("ni120", ni120),
-    ],
-)
-def test_catalog_and_module_have_identical_frozen_diagnostics(
-    key: str, model: RTDUncertaintyModel
-) -> None:
+@pytest.mark.parametrize("key", catalog.supported_models())
+def test_catalog_and_module_have_identical_frozen_diagnostics(key: str) -> None:
+    model = getattr(rtd_sensor, key)
     candidates = ed.candidate_grid(0, 100, spacing_c=25, standard_uncertainty_ohms=0.01)
     plan = _plan(catalog.get_model(key), candidates, 6)
     assert plan == _plan(model, candidates, 6)
@@ -180,6 +160,166 @@ def test_catalog_and_module_have_identical_frozen_diagnostics(
     assert plan.weighted_rms_standard_uncertainty_c == math.sqrt(
         plan.objective_variance_c2
     )
+    maximum = plan.full_range_maximum.maximum_standard_uncertainty_c
+    assert maximum is not None and maximum >= plan.weighted_rms_standard_uncertainty_c
+
+
+def _linear_request() -> ed.PolynomialDesignRequest:
+    return ed.PolynomialDesignRequest(
+        candidates=[ed.CalibrationRun(t, 0.01) for t in (0, 10)],
+        degree=1,
+        repeat_policy="repeats_allowed",
+        fitted_minimum_temperature_c=0,
+        fitted_maximum_temperature_c=10,
+        nominal_minimum_temperature_c=0,
+        nominal_maximum_temperature_c=10,
+        priority_intervals=[ed.OperatingPriorityInterval(0, 10, 1)],
+    )
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        models.IEC60751RTDModel(r0_ohms=100),
+        models.CallendarVanDusenRTDModel(
+            r0_ohms=100,
+            a=0.0039,
+            b=-5.8e-7,
+            minimum_temperature_c=0,
+            maximum_temperature_c=10,
+        ),
+        models.PolynomialRTDModel(
+            reference_resistance_ohms=100,
+            coefficients=(0.01,),
+            minimum_temperature_c=0,
+            maximum_temperature_c=10,
+        ),
+        models.PiecewisePolynomialRTDModel(
+            reference_resistance_ohms=100,
+            segments=(
+                models.PiecewisePolynomialSegment(
+                    minimum_temperature_c=0,
+                    maximum_temperature_c=10,
+                    coefficients=(1, 0.01),
+                ),
+            ),
+        ),
+        models.TabulatedRTDModel(
+            points=(
+                models.TabulatedRTDPoint(temperature_c=0, resistance_ohms=100),
+                models.TabulatedRTDPoint(temperature_c=10, resistance_ohms=110),
+            )
+        ),
+    ],
+    ids=["iec", "cvd", "polynomial", "piecewise", "table"],
+)
+def test_analytical_recognition_is_not_inherited(model: RTDUncertaintyModel) -> None:
+    # Even a subclass with identical inputs and no overrides is structural.
+    assert is_dataclass(model)
+    inherited = type("Inherited", (type(model),), {})
+    inputs = {f.name: getattr(model, f.name) for f in fields(model) if f.init}
+    request = _linear_request()
+    original = ed.plan_complete_design(model, request, run_count=2)
+    derived = ed.plan_complete_design(inherited(**inputs), request, run_count=2)
+    assert original.full_range_maximum.status == "established"
+    assert original.evidence.moment.analytical_pieces is not None
+    assert derived.full_range_maximum.status == "not_established"
+    assert derived.evidence.moment.analytical_pieces is None
+    assert derived.objective_variance_c2 == original.objective_variance_c2
+
+
+class _LinearIECSubclass(models.IEC60751RTDModel):
+    """A third-party characteristic R(T) = 100 + 0.1 T in ohms."""
+
+    def celsius_to_resistance(self, temperature_c: float) -> float:
+        return 100 + 0.1 * temperature_c
+
+    def resistance_to_celsius(self, resistance_ohms: float) -> float:
+        return 10 * (resistance_ohms - 100)
+
+    def resistance_sensitivity_ohms_per_celsius(self, temperature_c: float) -> float:
+        return 0.1
+
+    def temperature_sensitivity_celsius_per_ohm(self, temperature_c: float) -> float:
+        return 10.0
+
+
+def test_subclass_planning_never_combines_overrides_with_inherited_curve() -> None:
+    model = _LinearIECSubclass(r0_ohms=100)
+    request = _linear_request()
+    complete = ed.plan_complete_design(model, request, run_count=2)
+    next_run = ed.plan_next_observation(
+        model, request, existing_runs=request.candidates[:1]
+    )
+    profile = ed.plan_run_budget_profile(
+        model, request, minimum_run_count=2, maximum_run_count=3
+    )
+    # The line interpolates two independent 0.01 Ω readings. Its mean
+    # variance is 2/3 of the endpoint variance (0.01 Ω * 10 °C/Ω)².
+    assert complete.weighted_rms_standard_uncertainty_c == pytest.approx(
+        0.1 * math.sqrt(2 / 3)
+    )
+    assert next_run.best_candidate == request.candidates[1]
+    assert next_run.objective_variance_c2 == complete.objective_variance_c2
+    assert profile.rows[0].plan == complete
+    for plan in (complete, next_run, *(row.plan for row in profile.rows)):
+        assert plan is not None
+        assert plan.evidence.moment.analytical_pieces is None
+        maximum = plan.full_range_maximum
+        assert maximum.status == "not_established"
+        assert maximum.reason
+        assert maximum.maximum_standard_uncertainty_c is None
+        assert maximum.maximum_variance_c2 is None
+        assert maximum.locations == ()
+        assert maximum.analytical_piece_count == maximum.stationary_root_count == 0
+
+
+def test_subclass_uses_declared_domain_and_propagates_sensitivity_errors() -> None:
+    # The inherited IEC range describes a different curve. The new linear
+    # characteristic remains valid over the complete declared interval.
+    model = _LinearIECSubclass(
+        r0_ohms=100, minimum_temperature_c=0, maximum_temperature_c=5
+    )
+    plan = ed.plan_complete_design(model, _linear_request(), run_count=2)
+    assert plan.full_range_maximum.status == "not_established"
+    failure = ValueError("third-party calibration range")
+
+    class Restricted(_LinearIECSubclass):
+        def temperature_sensitivity_celsius_per_ohm(
+            self, temperature_c: float
+        ) -> float:
+            if temperature_c > 5:
+                raise failure
+            return super().temperature_sensitivity_celsius_per_ohm(temperature_c)
+
+    with pytest.raises(ValueError) as caught:
+        ed.plan_complete_design(Restricted(r0_ohms=100), _linear_request(), run_count=2)
+    assert caught.value is failure
+
+
+def test_tabulated_subclass_uses_only_declared_breakpoints() -> None:
+    class DifferentSensitivity(models.TabulatedRTDModel):
+        def temperature_sensitivity_celsius_per_ohm(
+            self, temperature_c: float
+        ) -> float:
+            return 1.0 if temperature_c < 6 else 2.0
+
+    points = tuple(
+        models.TabulatedRTDPoint(temperature_c=t, resistance_ohms=r)
+        for t, r in ((0, 100), (3, 101), (10, 108))
+    )
+    request = replace(_linear_request(), sensitivity_breakpoints_c=(6,))
+    plan = ed.plan_complete_design(
+        DifferentSensitivity(points=points), request, run_count=2
+    )
+    assert plan.evidence.moment.structural_partition_c == (0, 6, 10)
+    assert plan.evidence.moment.moment_matrix[0][0] == pytest.approx((6 + 4 * 4) / 10)
+    assert plan.full_range_maximum.status == "not_established"
+    original = ed.plan_complete_design(
+        models.TabulatedRTDModel(points=points), request, run_count=2
+    )
+    assert original.evidence.moment.structural_partition_c == (0, 3, 6, 10)
+    assert original.full_range_maximum.status == "established"
 
 
 def test_public_plan_to_polynomial_fit_preserves_replicates_and_covariance() -> None:

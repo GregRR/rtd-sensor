@@ -10,12 +10,13 @@ from dataclasses import FrozenInstanceError, replace
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from itertools import combinations, combinations_with_replacement
+from types import ModuleType
 from unittest.mock import Mock
 
 import pytest
 
 import rtd_sensor._experiment_design as _numerics
-from rtd_sensor import exceptions, experiment_design, pt100
+from rtd_sensor import _curves, _models, catalog, exceptions, experiment_design, pt100
 from rtd_sensor._design_space import CompleteDesignSpace, _complete_design_space
 from rtd_sensor._experiment_design import (
     _full_range_maximum_predicted_temperature_uncertainty,
@@ -1420,6 +1421,80 @@ def test_full_range_maximum_recognizes_builtin_cvd_module() -> None:
     assert result.maximum_variance_c2 > 0.0
 
 
+def test_analytical_maximum_requires_the_original_builtin_facade(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Even a module with the same name and internal model is a separate object.
+    copy = ModuleType(pt100.__name__)
+    copy.__dict__.update(vars(pt100))
+    bounds = dict(fitted_minimum_temperature_c=0.0, fitted_maximum_temperature_c=10.0)
+    assert _numerics._package_sensitivity_pieces(copy, **bounds) is None
+    assert _numerics._package_sensitivity_pieces(pt100, **bounds) is not None
+    with monkeypatch.context() as patch:
+        patch.setattr(pt100, "_MODEL", _models.PT500_IEC_60751)
+        assert _numerics._package_sensitivity_pieces(pt100, **bounds) is None
+    monkeypatch.setattr(
+        pt100,
+        "temperature_sensitivity_celsius_per_ohm",
+        _ConstantSensitivityModel(1).temperature_sensitivity_celsius_per_ohm,
+    )
+    result = _unit_range_plan(
+        [CalibrationRun(-1, 1)], [CalibrationRun(1, 1)], model=pt100
+    )
+    assert result.objective_variance_c2 == pytest.approx(2 / 3)
+    assert result.full_range_maximum.status == "not_established"
+
+
+def test_private_analytical_sources_also_require_exact_implementations() -> None:
+    class DerivedAdapter(catalog._BuiltinRTDModelAdapter):
+        """Even an unchanged subclass has no analytical contract."""
+
+    class DerivedModel(_models.RTDModel):
+        """A structural model inheriting internal metadata."""
+
+    class DerivedCurve(_curves.PolynomialRTDCurve):
+        """An unverified characteristic with polynomial metadata."""
+
+    class DerivedSegment(_curves.PolynomialRTDSegment):
+        """An unverified segment inside an otherwise ordinary curve."""
+
+    base = _models.PT100_IEC_60751
+    derived = DerivedModel(
+        name="derived", reference_resistance_ohms=100, curve=base.curve
+    )
+    curve = DerivedCurve(
+        name="derived",
+        coefficients=(0.01,),
+        reference_temperature_c=0,
+        minimum_temperature_c=0,
+        maximum_temperature_c=10,
+    )
+    piecewise = _curves.PiecewisePolynomialRTDCurve(
+        name="piecewise",
+        reference_temperature_c=0,
+        segments=(
+            DerivedSegment(
+                minimum_temperature_c=0,
+                maximum_temperature_c=10,
+                coefficients=(1.0, 0.01),
+            ),
+        ),
+    )
+    for model in (
+        DerivedAdapter(_model=base),
+        derived,
+        catalog._BuiltinRTDModelAdapter(_model=derived),
+        replace(base, curve=curve),
+        replace(base, curve=piecewise),
+    ):
+        assert (
+            _numerics._package_sensitivity_pieces(
+                model, fitted_minimum_temperature_c=0, fitted_maximum_temperature_c=10
+            )
+            is None
+        )
+
+
 def test_full_range_maximum_uses_piecewise_polynomial_sides() -> None:
     model = PiecewisePolynomialRTDModel(
         reference_resistance_ohms=100.0,
@@ -1842,12 +1917,63 @@ def test_selected_design_diagnostics_adds_full_range_maximum() -> None:
         moment=moment,
     )
 
-    diagnostics = _selected_polynomial_design_diagnostics(pt100, score)
+    diagnostics = _selected_polynomial_design_diagnostics(score, moment)
 
     assert diagnostics.score is score
     assert diagnostics.full_range_maximum.status == "established"
     assert diagnostics.full_range_maximum.maximum_standard_uncertainty_c is not None
     assert diagnostics.full_range_maximum.maximum_standard_uncertainty_c > 0.0
+
+
+@pytest.mark.parametrize("uncertainty", [1e-100, 1.0, 1e100])
+def test_selected_maximum_consistency_check_is_relative(uncertainty: float) -> None:
+    moment = _unit_interval_moment(1)
+    score = _score_polynomial_design(
+        (-1, 1),
+        (uncertainty, uncertainty),
+        degree=1,
+        fitted_minimum_temperature_c=-1,
+        fitted_maximum_temperature_c=1,
+        moment=moment,
+    )
+    rms = score.trace.weighted_rms_standard_uncertainty_c
+
+    def with_peak(ratio: float) -> experiment_design.SensitivityWeightedMomentMatrix:
+        # For a line through two endpoint readings, peak u(T) = u(R) / slope.
+        piece = experiment_design.ResistanceSensitivityPiece(
+            -1, 1, 0, (uncertainty / (ratio * rms),)
+        )
+        return replace(moment, analytical_pieces=(piece,))
+
+    # Permit small numerical disagreement without clamping either diagnostic.
+    near = _selected_polynomial_design_diagnostics(score, with_peak(1 - 1e-7))
+    peak = near.full_range_maximum.maximum_standard_uncertainty_c
+    assert peak is not None and peak < rms
+    assert peak / rms == pytest.approx(1 - 1e-7, rel=1e-14)
+    with pytest.raises(RTDExperimentDesignError, match="below the weighted RMS"):
+        _selected_polynomial_design_diagnostics(score, with_peak(1 - 1e-6))
+
+
+def test_planners_reject_an_established_maximum_below_rms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Recreate the original inconsistency independently of model recognition.
+    # The Pt100 analytical slope gives a smaller peak than the linear model's RMS.
+    inherited = _numerics._package_sensitivity_pieces(
+        pt100, fitted_minimum_temperature_c=-1, fitted_maximum_temperature_c=1
+    )
+    assert inherited is not None
+    monkeypatch.setattr(
+        _numerics, "_package_sensitivity_pieces", Mock(return_value=inherited)
+    )
+    model = _ConstantSensitivityModel(10)
+    runs = (CalibrationRun(-1, 0.01), CalibrationRun(1, 0.01))
+    with pytest.raises(RTDExperimentDesignError, match="below the weighted RMS"):
+        _unit_range_plan(runs[:1], runs[1:], model=model)
+    with pytest.raises(RTDExperimentDesignError, match="below the weighted RMS"):
+        _complete_unit_plan(runs, 2, model=model)
+    with pytest.raises(RTDExperimentDesignError, match="below the weighted RMS"):
+        _unit_budget_profile(runs, 2, 3, model=model)
 
 
 def test_trace_audit_differs_but_stays_bounded_near_guardrail() -> None:

@@ -120,6 +120,10 @@ fit and its residuals with the observed resistances.
 - Each operation takes a separate nominal model. A request freezes inputs,
   and each result freezes the model-derived numerical evidence at call time.
   Keep the nominal model consistent when comparing separate calls.
+- If you subclass a package model, supply the sensitivity domain and any
+  breakpoints yourself. The planner can compare designs using your sensitivity
+  function. It reports `not_established` for the maximum because the inherited
+  curve may describe a different sensor.
 
 When priority is concentrated near one end of the range, large terms in
 the prediction variance can nearly cancel. Use the plan's

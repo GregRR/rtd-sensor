@@ -1998,6 +1998,24 @@ the initial 0.9.0 feature remains polynomial. The nominal model supplies ``dT/dR
 for the temperature-equivalent objective; it is not necessarily the same
 representation being fitted.
 
+The planner uses one recognition rule for package range checks and access
+to analytical sensitivity data. It recognizes the exact configurable model
+classes, the package catalog adapter and the built-in sensor modules. A
+module must retain its original identity, model binding and public inverse
+sensitivity function. A matching name or a copied ``_MODEL`` attribute
+cannot establish that relationship. Analytical extraction also checks the
+concrete internal curve and segment implementations. A narrowed IEC range
+continues to take precedence over the shared curve's full range.
+
+Treat subclasses as third-party structural models, even if they currently
+inherit every operation unchanged. A subclass can replace ``dT/dR`` while
+retaining its parent's private curve or table. In that case integrating the
+public sensitivity and finding extrema of the parent curve would answer
+two different questions. Use the caller's declared domain and breakpoints
+for the subclass, propagate its public sensitivity errors and freeze no
+inherited analytical pieces. Its objective, RMS and design comparisons
+remain available with maximum status ``not_established``.
+
 At package-owned piecewise-polynomial or tabulated boundaries, the public model
 operation follows the existing right-hand-owns-the-boundary convention. Isolated
 knot values have zero measure and therefore do not bias ``M_T``. Known formula
@@ -2215,6 +2233,24 @@ continuity/breakpoint assumptions, but the full-range maximum status is
 which all stationary points can be established. The package does not report the
 largest sampled value as a pseudo-worst-case maximum.
 
+All three planning operations finalize a selected design using the same
+frozen sensitivity evidence used for scoring. For an established maximum
+``P`` and weighted RMS standard uncertainty ``U``, nonnegative normalized
+priority implies ``U² <= P²``. This holds even when the maximum is a
+one-sided limit or occurs in a zero-priority interval. A linear model with
+``dT/dR = 10 °C/Ω`` and two independent ``0.01 Ω`` endpoint observations
+illustrates the check. Uniform priority gives ``U = 0.1 sqrt(2/3) °C``.
+The inherited Pt100 maximum of about 0.02566 °C on [0, 10] °C would be
+inconsistent with that RMS.
+
+Raise ``RTDExperimentDesignError`` if ``U - P > 5e-7 U``. The relative
+allowance uses the existing ``5e-7`` per-variance regression envelope as a
+scale. To first order the square root halves each relative error, and
+the two errors may act in opposite directions. This is a consistency
+check after ranking, with no absolute temperature floor or correction
+of either reported value. Passing it cannot prove that every extremum
+was found. A ``not_established`` result has no numerical peak to compare.
+
 ##### Exhaustive complete-design search in 0.9.0
 
 The initial 0.9.0 complete-design planner uses **deterministic exhaustive finite
@@ -2423,6 +2459,8 @@ coverage includes at least:
 - a full-range maximum located inside a zero-weight interval;
 - exact tied maximum locations;
 - third-party maximum status ``not_established`` rather than a sampled pseudo-max;
+- subclass overrides, declared breakpoints and consistency of every established
+  maximum with the weighted RMS across next-run, complete and budget planning;
 - exact candidate-list exhaustive one-step comparison;
 - complete-design exhaustive enumeration against small independently enumerated
   reference spaces;

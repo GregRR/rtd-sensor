@@ -19,6 +19,7 @@ from typing import Literal
 
 from . import catalog as _catalog
 from . import models as _public_models
+from . import ni120, ni1000, ni1000_tk5000, pt100, pt500, pt1000
 from ._curves import (
     CallendarVanDusenCurve as _CallendarVanDusenCurve,
 )
@@ -28,6 +29,7 @@ from ._curves import (
 from ._curves import (
     PolynomialRTDCurve as _PolynomialRTDCurve,
 )
+from ._curves import PolynomialRTDSegment as _PolynomialRTDSegment
 from ._curves import (
     _polynomial_derivative,
     _polynomial_roots_in_interval,
@@ -1139,58 +1141,62 @@ def _localized_sensitivity_piece(
     )
 
 
-def _package_internal_model(model: object) -> _InternalRTDModel | None:
-    """Return the package-owned internal model behind a supported public object."""
+# A module name and an attribute called _MODEL do not establish which
+# sensitivity function is used. Keep the original bindings for each facade.
+_BUILTIN_FACADES = {
+    module: (module._MODEL, module.temperature_sensitivity_celsius_per_ohm)
+    for module in (pt100, pt500, pt1000, ni1000, ni1000_tk5000, ni120)
+}
 
-    if isinstance(model, _InternalRTDModel):
-        return model
 
-    if isinstance(
-        model,
-        (
-            _catalog._BuiltinRTDModelAdapter,
-            _public_models.IEC60751RTDModel,
-            _public_models.CallendarVanDusenRTDModel,
-            _public_models.PolynomialRTDModel,
-            _public_models.PiecewisePolynomialRTDModel,
-        ),
+def _resolve_package_model(
+    model: object, minimum_c: float, maximum_c: float
+) -> _InternalRTDModel | _public_models.TabulatedRTDModel | None:
+    """Validate the declared range only for known analytical implementations.
+
+    A subclass can override dT/dR while inheriting an unrelated private curve,
+    range or table. Treat it like any other structural model (DESIGN.md).
+    """
+    source: _InternalRTDModel | _public_models.TabulatedRTDModel
+    if (
+        type(model) is _public_models.TabulatedRTDModel
+        or type(model) is _InternalRTDModel
     ):
-        return model._model
-
-    # Built-in convenience modules such as ``rtd_sensor.pt100`` are package-owned
-    # model façades. Do not recognize arbitrary third-party modules merely because
-    # they happen to expose an attribute named ``_MODEL``.
-    if isinstance(model, ModuleType) and model.__name__.startswith("rtd_sensor."):
-        internal = getattr(model, "_MODEL", None)
-        if isinstance(internal, _InternalRTDModel):
-            return internal
-
-    return None
-
-
-def _check_package_range(model: object, minimum_c: float, maximum_c: float) -> None:
-    """Respect even a narrowed public range, without probing structural models."""
-
-    if isinstance(
-        model,
-        (
-            _public_models.IEC60751RTDModel,
-            _public_models.CallendarVanDusenRTDModel,
-            _public_models.PolynomialRTDModel,
-            _public_models.PiecewisePolynomialRTDModel,
-            _public_models.TabulatedRTDModel,
-        ),
+        source = model
+    elif (
+        type(model) is _public_models.IEC60751RTDModel
+        or type(model) is _public_models.CallendarVanDusenRTDModel
+        or type(model) is _public_models.PolynomialRTDModel
+        or type(model) is _public_models.PiecewisePolynomialRTDModel
+        or type(model) is _catalog._BuiltinRTDModelAdapter
     ):
-        lower, upper = model.minimum_temperature_c, model.maximum_temperature_c
+        if type(model._model) is not _InternalRTDModel:
+            return None
+        source = model._model
+    elif type(model) is ModuleType:
+        bindings = _BUILTIN_FACADES.get(model)
+        if bindings is None:
+            return None
+        source, sensitivity = bindings
+        if (
+            getattr(model, "_MODEL", None) is not source
+            or getattr(model, "temperature_sensitivity_celsius_per_ohm", None)
+            is not sensitivity
+        ):
+            return None
     else:
-        internal = _package_internal_model(model)
-        if internal is None:
-            return
-        lower, upper = internal.minimum_temperature_c, internal.maximum_temperature_c
-    if minimum_c < lower or maximum_c > upper:
+        return None
+
+    # IEC models may restrict the domain of their shared standard curve.
+    domain = model if type(model) is _public_models.IEC60751RTDModel else source
+    if (
+        minimum_c < domain.minimum_temperature_c
+        or maximum_c > domain.maximum_temperature_c
+    ):
         raise RTDExperimentDesignError(
             "The requested range must lie inside the nominal-model range"
         )
+    return source
 
 
 def _with_upper_knot(
@@ -1211,13 +1217,17 @@ def _package_sensitivity_pieces(
 ) -> tuple[ResistanceSensitivityPiece, ...] | None:
     """Freeze package analytical dR/dT pieces, or return ``None`` for black boxes."""
 
-    _check_package_range(
+    source = _resolve_package_model(
         model, fitted_minimum_temperature_c, fitted_maximum_temperature_c
     )
+    if source is None:
+        return None
     pieces: list[ResistanceSensitivityPiece] = []
-    if isinstance(model, _public_models.TabulatedRTDModel):
-        temperatures = model._temperatures_c
-        slopes = model._slopes_ohms_per_celsius
+    # The resolver already established the exact implementation. Dispatch
+    # only on its two possible return types here.
+    if isinstance(source, _public_models.TabulatedRTDModel):
+        temperatures = source._temperatures_c
+        slopes = source._slopes_ohms_per_celsius
         for index, slope in enumerate(slopes):
             if temperatures[index] == fitted_maximum_temperature_c:
                 return _with_upper_knot(pieces, slope)
@@ -1235,15 +1245,10 @@ def _package_sensitivity_pieces(
             )
         return tuple(pieces)
 
-    internal = _package_internal_model(model)
-    if internal is None:
-        return None
+    curve = source.curve
+    resistance_scale = source.reference_resistance_ohms
 
-    curve = internal.curve
-    resistance_scale = internal.reference_resistance_ohms
-    pieces = []
-
-    if isinstance(curve, _CallendarVanDusenCurve):
+    if type(curve) is _CallendarVanDusenCurve:
         source_pieces: list[tuple[float, float, tuple[float, ...]]] = []
         negative_upper = min(fitted_maximum_temperature_c, 0.0)
         if fitted_minimum_temperature_c < negative_upper:
@@ -1296,7 +1301,7 @@ def _package_sensitivity_pieces(
             )
         return tuple(pieces)
 
-    if isinstance(curve, _PolynomialRTDCurve):
+    if type(curve) is _PolynomialRTDCurve:
         source_coefficients = tuple(
             resistance_scale * power * coefficient
             for power, coefficient in enumerate(curve.coefficients, start=1)
@@ -1310,7 +1315,11 @@ def _package_sensitivity_pieces(
             ),
         )
 
-    if isinstance(curve, _PiecewisePolynomialRTDCurve):
+    if type(curve) is _PiecewisePolynomialRTDCurve:
+        if any(
+            type(segment) is not _PolynomialRTDSegment for segment in curve.segments
+        ):
+            return None
         for segment in curve.segments:
             if segment.minimum_temperature_c == fitted_maximum_temperature_c:
                 return _with_upper_knot(
@@ -1996,19 +2005,28 @@ def _score_canonical_runs(
     )
 
 
-def _selected_polynomial_design_diagnostics(
-    model: object,
-    score: PolynomialDesignScore,
-) -> SelectedPolynomialDesignDiagnostics:
-    """Attach diagnostics that do not participate in design ranking."""
+# Use the objective's 5e-7 regression envelope as a scale for each variance.
+# Taking square roots halves the first-order relative error of each estimate.
+_MAXIMUM_RMS_RELATIVE_ALLOWANCE = 5e-7
 
-    maximum = _full_range_maximum_predicted_temperature_uncertainty(
-        model,
-        score.covariance,
-        fitted_minimum_temperature_c=score.fitted_minimum_temperature_c,
-        fitted_maximum_temperature_c=score.fitted_maximum_temperature_c,
-    )
-    return SelectedPolynomialDesignDiagnostics(
-        score=score,
-        full_range_maximum=maximum,
-    )
+
+def _selected_polynomial_design_diagnostics(
+    score: PolynomialDesignScore,
+    moment: SensitivityWeightedMomentMatrix,
+) -> SelectedPolynomialDesignDiagnostics:
+    """Check the selected design against the same frozen model used for ranking."""
+    maximum = _maximum_from_pieces(score.covariance, moment.analytical_pieces)
+    if maximum.status == "established":
+        # The normalized priority is nonnegative, so its RMS cannot exceed
+        # the maximum over the entire fitted range, including zero-weight regions.
+        peak = maximum.maximum_standard_uncertainty_c
+        rms = score.trace.weighted_rms_standard_uncertainty_c
+        if peak is None or not math.isfinite(peak):
+            raise RTDExperimentDesignError(
+                "Established maximum uncertainty must be finite"
+            )
+        if rms - peak > _MAXIMUM_RMS_RELATIVE_ALLOWANCE * rms:
+            raise RTDExperimentDesignError(
+                "Established maximum uncertainty is below the weighted RMS uncertainty"
+            )
+    return SelectedPolynomialDesignDiagnostics(score=score, full_range_maximum=maximum)

@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+* Calibration planners now treat model subclasses as third-party models. They use the supplied sensitivity for scoring and report `not_established` for the maximum. All planners reject an established maximum materially below the weighted RMS uncertainty.
 * Calibration planners now use QR-based prediction variances when cancellation can distort design rankings. This corrects recommendations for concentrated operating priorities and prevents a common priority scale from changing scores when the normalized weights are identical.
 * Calibration planners now check both the exact upper endpoint and its left-hand limit when a fitted range ends at an interior knot of a tabulated or piecewise polynomial model. This prevents understated maximum uncertainty and incorrect maximum locations.
 * The independent C11 binary64 consumer now rounds products before adding them in resistance-ratio calculations. This prevents fused multiply-add instructions from shifting published endpoints and causing false out-of-range results.

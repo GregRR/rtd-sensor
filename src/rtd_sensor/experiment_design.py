@@ -142,6 +142,8 @@ class PolynomialDesignRequest:
     Priorities partition the fitted range, with a nonnegative density per °C.
     A zero density excludes a region from the objective but preserves coverage
     and maximum checks. The nominal model is supplied separately at call time.
+    For third-party models, including subclasses of package models, declare
+    every sensitivity breakpoint. The full-range maximum is not established.
     """
 
     candidates: tuple[CalibrationRun, ...]
@@ -236,7 +238,7 @@ def _check_model(model: RTDUncertaintyModel, request: PolynomialDesignRequest) -
         raise TypeError(
             "Nominal model must provide temperature_sensitivity_celsius_per_ohm"
         )
-    _numerics._check_package_range(
+    _numerics._resolve_package_model(
         model,
         request.nominal_minimum_temperature_c,
         request.nominal_maximum_temperature_c,
@@ -340,18 +342,6 @@ class NextObservationPlan(_SelectedPlan):
     def best_candidate(self) -> CalibrationRun:
         """Canonical representative of the exact minimizers, for display."""
         return self.best_candidates[0]
-
-
-def _finalize_design(
-    score: PolynomialDesignScore, moment: SensitivityWeightedMomentMatrix
-) -> SelectedPolynomialDesignDiagnostics:
-    """Compute the non-ranking maximum once from the frozen sensitivity pieces."""
-    return SelectedPolynomialDesignDiagnostics(
-        score=score,
-        full_range_maximum=_numerics._maximum_from_pieces(
-            score.covariance, moment.analytical_pieces
-        ),
-    )
 
 
 def _assess_design(
@@ -485,7 +475,7 @@ def plan_next_observation(
             moment=moment,
             baseline=baseline,
             comparisons=tuple(comparisons),
-            selected=_finalize_design(best, moment),
+            selected=_numerics._selected_polynomial_design_diagnostics(best, moment),
         ),
     )
 
@@ -699,7 +689,7 @@ def _search_complete_design(
         evidence=CompleteDesignEvidence(
             request=request,
             moment=moment,
-            selected=_finalize_design(best, moment),
+            selected=_numerics._selected_polynomial_design_diagnostics(best, moment),
             space=space,
             search_limit=_MAX_COMPLETE_DESIGNS,
             admissible_count=admissible,
