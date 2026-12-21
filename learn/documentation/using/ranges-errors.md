@@ -72,8 +72,12 @@ This prevents mistakes such as:
 ```python
 from rtd_sensor import pt100
 
-# Rejected rather than silently treating True as 1.0 °C.
-pt100.celsius_to_resistance(True)
+try:
+    pt100.celsius_to_resistance(True)
+except TypeError as exc:
+    print(exc)
+else:
+    raise AssertionError("Expected a Boolean temperature to be rejected")
 ```
 
 ## Package-owned exception hierarchy

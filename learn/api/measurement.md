@@ -16,7 +16,7 @@ to project release 0.1.0.
 
 Structural protocol:
 
-```python
+```text
 class ResistanceReader(Protocol):
     def read_resistance_ohms(self) -> float: ...
 ```
@@ -29,7 +29,7 @@ No inheritance is required for compatible implementations.
 `rtd_sensor.measurement` module. A simulation-focused predecessor existed from
 project release 0.1.0.
 
-```python
+```text
 read_temperature_celsius(
     reader: ResistanceReader,
     *,

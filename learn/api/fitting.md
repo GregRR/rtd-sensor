@@ -18,7 +18,7 @@ measured resistances and are ready to assess the fitted curve.
 
 **Introduced in:** rtd-sensor 0.6.0
 
-```python
+```text
 CalibrationObservation(
     temperature_c: float,
     resistance_ohms: float,
@@ -56,7 +56,7 @@ metadata.
 
 **Introduced in:** rtd-sensor 0.7.0
 
-```python
+```text
 fit_iec60751_r0(
     observations: Iterable[CalibrationObservation],
     *,
@@ -84,7 +84,7 @@ so this assumption remains visible.
 
 **Introduced in:** rtd-sensor 0.7.0
 
-```python
+```text
 fit_callendar_van_dusen(
     observations: Iterable[CalibrationObservation],
     *,
@@ -195,7 +195,7 @@ directly from those uncertainties and can be available even for a saturated fit.
 **Introduced in:** rtd-sensor 0.6.0. The `temperature_uncertainty_handling` and
 `provenance` arguments were added in rtd-sensor 0.7.0.
 
-```python
+```text
 fit_polynomial(
     observations: Iterable[CalibrationObservation],
     *,

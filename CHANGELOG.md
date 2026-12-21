@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+* Release checks now exercise tabulated model reconstruction and all three calibration planners after installing each distribution. The test suite runs Learn Python examples in page order, including the corrected self-heating and resistance-reader examples.
 * Calibration planners now recover representable priority totals when individual interval products round away or their rounded sum overflows. Unrepresentable totals and moment accumulation failures raise `RTDExperimentDesignError` consistently across equivalent partitions.
 * Conformance generation and release verification now check the required v1 files independently of the checkout contents. A missing schema or example blocks release even when its manifest entry is also missing.
 * Exhaustive calibration planning now checks observation rows before integration or search. Each budget allows up to 400,000 rows across eligible designs. Profiles allow up to 1,000,000 rows across searchable budgets. Limit errors identify the resource, count and ceiling.

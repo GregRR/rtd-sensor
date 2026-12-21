@@ -39,7 +39,7 @@ Pt100 is the default `rtd_type` for simulation readers.
 **Introduced in:** project release 0.1.0 (`pt100-core`); current
 `rtd_sensor.simulation` path since 0.4.0.
 
-```python
+```text
 FixedResistanceReader(
     resistance_ohms: float,
     rtd_type: str = "pt100",
@@ -51,7 +51,7 @@ FixedResistanceReader(
 **Introduced in:** project release 0.1.0 (`pt100-core`); current
 `rtd_sensor.simulation` path since 0.4.0.
 
-```python
+```text
 ResistanceSequenceReader(
     readings_ohms: Sequence[float],
     repeat: bool = False,
@@ -67,7 +67,7 @@ exhausted.
 **Introduced in:** project release 0.1.0 (`pt100-core`); current
 `rtd_sensor.simulation` path since 0.4.0.
 
-```python
+```text
 TemperatureSequenceReader(
     temperatures_c: Sequence[float],
     repeat: bool = False,
@@ -80,7 +80,7 @@ TemperatureSequenceReader(
 **Introduced in:** project release 0.1.0 (`pt100-core`); current
 `rtd_sensor.simulation` path since 0.4.0.
 
-```python
+```text
 NoisyTemperatureReader(
     temperature_c: float,
     noise_standard_deviation_c: float = 0.05,

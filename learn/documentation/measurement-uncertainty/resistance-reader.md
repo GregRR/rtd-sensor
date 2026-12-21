@@ -42,13 +42,15 @@ third-party structural model.
 
 ## Built-in ID convenience
 
-You may select a verified built-in by canonical ID:
+Select the same Pt100 curve by its canonical ID for the 119.3971 Ω reading
+above. Both calls should give the same temperature.
 
 ```python
-temperature_c = measurement.read_temperature_celsius(
+by_id_c = measurement.read_temperature_celsius(
     reader,
-    rtd_type="pt1000",
+    rtd_type="pt100",
 )
+assert by_id_c == temperature_c
 ```
 
 A neutral reader defaults to Pt100 if neither `model` nor `rtd_type` is

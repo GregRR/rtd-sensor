@@ -20,7 +20,7 @@ New Python import: rtd_sensor
 
 Old code:
 
-```python
+```text
 from rtd import pt100
 ```
 
@@ -30,13 +30,10 @@ Current code:
 from rtd_sensor import pt100
 ```
 
-Advanced imports change the same way:
+Similarly, replace `from rtd.models import IEC60751RTDModel` with the
+current import.
 
 ```python
-# Old
-from rtd.models import IEC60751RTDModel
-
-# Current
 from rtd_sensor.models import IEC60751RTDModel
 ```
 

@@ -57,12 +57,8 @@ So this is correct:
 from rtd_sensor import pt100
 ```
 
-and this is not:
-
-```python
-# Wrong: hyphens cannot be used in a Python import name.
-# from rtd-sensor import pt100
-```
+Use the hyphenated name `rtd-sensor` only with the installer. Python import
+names cannot contain a hyphen.
 
 ## Verify your Python version
 

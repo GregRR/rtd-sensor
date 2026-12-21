@@ -35,7 +35,7 @@ interface.
 All four scalar helpers were **introduced in project release 0.3.0**; current
 `rtd_sensor.uncertainty` paths date to rtd-sensor 0.4.0.
 
-```python
+```text
 standard_uncertainty_from_bound(
     half_width: float,
     *,
@@ -43,7 +43,7 @@ standard_uncertainty_from_bound(
 ) -> float
 ```
 
-```python
+```text
 standard_uncertainty_from_expanded(
     expanded_uncertainty_value: float,
     *,
@@ -51,13 +51,13 @@ standard_uncertainty_from_expanded(
 ) -> float
 ```
 
-```python
+```text
 combine_independent_standard_uncertainties(
     *standard_uncertainties: float,
 ) -> float
 ```
 
-```python
+```text
 expanded_uncertainty(
     combined_standard_uncertainty: float,
     *,
@@ -70,7 +70,7 @@ expanded_uncertainty(
 **Introduced in:** project release 0.3.0 (`pt100-core`); current import path
 since rtd-sensor 0.4.0.
 
-```python
+```text
 TemperatureUncertaintyComponent(
     name: str,
     standard_uncertainty_c: float,
@@ -100,7 +100,7 @@ temperature_standard_uncertainty_c: float
 **Introduced in:** project release 0.3.0 (`pt100-core`); current import path
 since rtd-sensor 0.4.0.
 
-```python
+```text
 propagate_resistance_uncertainty(
     resistance_ohms: float,
     resistance_standard_uncertainty_ohms: float,
@@ -130,7 +130,7 @@ temperature_c: float  # read-only property
 **Introduced in:** project release 0.3.0 (`pt100-core`); current import path
 since rtd-sensor 0.4.0.
 
-```python
+```text
 temperature_uncertainty_budget(
     resistance_ohms: float,
     resistance_standard_uncertainty_ohms: float,
@@ -165,7 +165,7 @@ different dimensions.
 
 **Introduced in:** rtd-sensor 0.7.0.
 
-```python
+```text
 propagate_fit_covariance_to_resistance(
     temperature_c: float,
     *,
@@ -212,7 +212,7 @@ and the model's local inverse sensitivity.
 
 **Introduced in:** rtd-sensor 0.7.0.
 
-```python
+```text
 propagate_fit_covariance_to_temperature(
     resistance_ohms: float,
     *,

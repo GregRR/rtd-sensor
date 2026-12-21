@@ -2969,6 +2969,33 @@ Before an additional RTD type is publicly exported or advertised, the project mu
 
 Unfinished RTD types should not be exposed as placeholder modules, constants, or documented supported features.
 
+### Verifying examples and installed distributions
+
+Learn pages use `python` fences for runnable examples and `text` for API
+signatures, historical code and displayed results. Pytest runs each page
+in a fresh namespace, compiling each example separately in reading order.
+Later examples may reuse setup shown earlier on the same page. No imports,
+readings or model objects are supplied by the test harness. The Playground
+walkthrough can import its downloadable script from the page directory.
+Failures point to the original Markdown file and line. These checks run
+in the supported Python test matrix.
+
+The release workflow also installs the wheel and source distribution in
+separate clean environments on the minimum and maximum supported Python
+versions. It runs `tests/test_release_smoke.py` in isolated mode and verifies
+the interpreter, distribution version and imported package location.
+The same public API checks run under pytest. They require only the standard
+library and `rtd-sensor`.
+
+For the calibration check, reconstruct a synthetic table through JSON with
+`R(T) = 100 + T` on `[−1, 1]` and use its unit inverse sensitivity in all
+three planners. A linear fit with independent unit-uncertainty observations
+at the endpoints has prediction variance `(1 + T²)/2`. Uniform integration
+gives a mean of `2/3 °C²`. Two observations at each endpoint halve that
+value to `1/3 °C²`. This supplies an analytical check on both the selected
+allocation and its reported objective. The four-run profile result must
+also agree with the standalone complete design.
+
 ### Completed Pt1000 milestone
 
 Pt1000 is now implemented as a verified public RTD type. The milestone established:

@@ -99,64 +99,8 @@ jobs:
               env_dir=".release-smoke-${python_version}-${index}"
               uv venv --python "${python_version}" "${env_dir}"
               uv pip install --python "${env_dir}/bin/python" "${artifact}"
-              SMOKE_PYTHON_VERSION="${python_version}" "${env_dir}/bin/python" - <<'PY'
-          import importlib.metadata
-          import importlib.util
-          import os
-          import sys
-
-          expected_python = tuple(
-              int(part) for part in os.environ["SMOKE_PYTHON_VERSION"].split(".")
-          )
-          if sys.version_info[:2] != expected_python:
-              raise SystemExit(
-                  f"smoke environment uses Python {sys.version_info[:2]!r}, "
-                  f"expected {expected_python!r}"
-              )
-
-          expected_version = os.environ["RELEASE_TAG"].removeprefix("v")
-          actual_version = importlib.metadata.version("rtd-sensor")
-          if actual_version != expected_version:
-              raise SystemExit(
-                  f"installed version {actual_version!r} does not match "
-                  f"release version {expected_version!r}"
-              )
-
-          import rtd_sensor
-          from rtd_sensor import batch, catalog, fitting, portable, pt100, self_heating
-
-          if importlib.util.find_spec("rtd") is not None:
-              raise SystemExit("legacy rtd import package is unexpectedly present")
-
-          if abs(pt100.resistance_to_celsius(100.0)) > 1e-12:
-              raise SystemExit("installed Pt100 smoke conversion failed")
-
-          if batch.celsius_to_resistance(pt100, [0.0]) != [100.0]:
-              raise SystemExit("installed batch conversion smoke check failed")
-
-          observations = (
-              fitting.CalibrationObservation(0.0, 100.0),
-              fitting.CalibrationObservation(50.0, 120.0),
-              fitting.CalibrationObservation(100.0, 140.0),
-          )
-          fit = fitting.fit_polynomial(observations, degree=1)
-          artifact = portable.model_to_portable_definition(fit.model)
-          loaded = portable.model_from_portable_definition(artifact)
-          if abs(loaded.model.celsius_to_resistance(50.0) - 120.0) > 1e-9:
-              raise SystemExit("installed fitting/portable smoke check failed")
-
-          if "pt100" not in catalog.supported_models():
-              raise SystemExit("installed catalog smoke check failed")
-
-          low = self_heating.SelfHeatingObservation(0.001, 100.001)
-          high = self_heating.SelfHeatingObservation(0.002, 100.004)
-          zero_power = self_heating.extrapolate_zero_power_resistance(low, high)
-          if abs(zero_power.zero_power_resistance_ohms - 100.0) > 1e-12:
-              raise SystemExit("installed self-heating smoke check failed")
-
-          if rtd_sensor.catalog is not catalog:
-              raise SystemExit("installed public package export smoke check failed")
-          PY
+              SMOKE_PYTHON_VERSION="${python_version}" \
+                "${env_dir}/bin/python" -I tests/test_release_smoke.py
               rm -rf "${env_dir}"
             done
             index=$((index + 1))

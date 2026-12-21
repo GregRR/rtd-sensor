@@ -63,14 +63,21 @@ segments to miss exact continuity by a tiny amount. The default is strict: the
 model does not silently hide such a mismatch.
 
 If the source justifies it, you can explicitly authorize a maximum normalized
-constant-term correction:
+constant-term correction. In this synthetic example, the left segment's
+printed constant is 0.000002 too high at the join. Reuse the right segment
+from the example above.
 
 ```python
+from dataclasses import replace
+
+left, right = example.segments
+rounded_left = replace(left, coefficients=(1.000002, 0.01))
 model = PiecewisePolynomialRTDModel(
     reference_resistance_ohms=120.0,
-    segments=segments,
+    segments=(rounded_left, right),
     maximum_continuity_adjustment_ratio=1e-5,
 )
+print(model.continuity_adjustments)  # approximately (-0.000002, 0.0)
 ```
 
 Only bounded additive corrections to segment constants are allowed. Derivatives

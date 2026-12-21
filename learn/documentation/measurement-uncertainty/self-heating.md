@@ -303,6 +303,9 @@ The 3+ observation fit can be converted through an RTD model without replacing i
 resistance-domain evidence:
 
 ```python
+from rtd_sensor import catalog
+
+model = catalog.get_model("pt100")
 fit_temperatures = self_heating.evaluate_zero_power_fit_temperatures(
     fit,
     model=model,
@@ -369,13 +372,10 @@ WLS/GLS/York uncertainty model remain separate.
 
 ## Convert the result to zero-power temperature
 
-Once the resistance extrapolation is complete, the same result can be interpreted
-through any supplied RTD model:
+Use the same Pt100 model to interpret the two-current result from the
+first example.
 
 ```python
-from rtd_sensor import catalog, self_heating
-
-model = catalog.get_model("pt100")
 temperatures = self_heating.evaluate_two_current_temperatures(
     result,
     model=model,

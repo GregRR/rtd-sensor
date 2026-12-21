@@ -23,7 +23,7 @@ shows how to include source notes explicitly.
 
 **Introduced in:** rtd-sensor 0.6.0
 
-```python
+```text
 model_to_portable_definition(
     model: PortableRTDModel,
     *,
@@ -39,7 +39,7 @@ notes you want to share in `metadata`.
 
 **Introduced in:** rtd-sensor 0.6.0
 
-```python
+```text
 model_from_portable_definition(
     artifact: Mapping[str, object],
 ) -> PortableModelDefinition
@@ -52,7 +52,7 @@ raise `InvalidPortableModelDefinitionError`.
 
 **Introduced in:** rtd-sensor 0.6.0
 
-```python
+```text
 PortableModelDefinition(
     model: PortableRTDModel,
     metadata: dict[str, object],

@@ -18,7 +18,7 @@ diagnostics.
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 SelfHeatingObservation(
     measurement_current_a: float,
     resistance_ohms: float,
@@ -43,7 +43,7 @@ measurement-current squared.
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 extrapolate_zero_power_resistance(
     observation_1: SelfHeatingObservation,
     observation_2: SelfHeatingObservation,
@@ -67,7 +67,7 @@ wanted.
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 ResistanceObservationCovariance(
     covariance_matrix_ohms_squared: tuple[tuple[float, ...], ...],
 )
@@ -90,7 +90,7 @@ observation correlation inputs in the same fit.
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 fit_zero_power_resistance(
     observations: Iterable[SelfHeatingObservation],
     *,
@@ -137,6 +137,25 @@ uncertainties. It also cannot be combined with measurement-current uncertainty o
 York within-observation correlation inputs. Optional ``context`` remains non-
 behavioral provenance and does not alter any fit.
 
+### Compare three fits
+
+Run this setup once before the three examples below. The synthetic readings
+represent two low/high cycles at a stable external temperature. The currents
+are in amperes and the resistances are in ohms.
+
+```python
+from rtd_sensor import self_heating
+
+observations = (
+    self_heating.SelfHeatingObservation(0.001, 100.010),
+    self_heating.SelfHeatingObservation(0.002, 100.039),
+    self_heating.SelfHeatingObservation(0.001, 100.011),
+    self_heating.SelfHeatingObservation(0.002, 100.041),
+)
+```
+
+For independent resistance errors and fixed currents, use weighted least squares.
+
 ```python
 weighted_fit = self_heating.fit_zero_power_resistance(
     observations,
@@ -147,6 +166,9 @@ print(weighted_fit.evidence.effective_weights)
 print(weighted_fit.evidence.chi_squared)
 print(weighted_fit.evidence.reduced_chi_squared)
 ```
+
+For correlated resistance errors at fixed currents, supply the full covariance
+matrix in the same observation order.
 
 ```python
 correlated_resistance = self_heating.ResistanceObservationCovariance(
@@ -174,6 +196,9 @@ are supplied measurement evidence; `rtd-sensor` does not infer them from replica
 scatter or shared instrumentation and does not define a universal acceptable
 reduced-chi-square threshold.
 
+For uncertain currents and resistances, use the York fit. The correlations
+here apply within each observation.
+
 ```python
 eiv_fit = self_heating.fit_zero_power_resistance(
     observations,
@@ -187,11 +212,22 @@ print(eiv_fit.evidence.errors_in_variables_effective_weights)
 print(eiv_fit.evidence.chi_squared)
 ```
 
+Compare the zero-power estimates for the same readings.
+
+```python
+for result in (weighted_fit, gls_fit, eiv_fit):
+    print(f"{result.zero_power_resistance_ohms:.6f} Ω")
+```
+
+The estimates are 100.000425 Ω, 100.000493 Ω and 100.000425 Ω in that
+order. The first and third agree at the displayed precision. Choose the fit
+using the uncertainty and correlation evidence for your measurements.
+
 ## `assess_zero_power_extrapolation`
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 assess_zero_power_extrapolation(
     result: TwoCurrentZeroPowerResult | ZeroPowerResistanceFitResult,
 ) -> ZeroPowerExtrapolationAssessment
@@ -253,7 +289,7 @@ all counts, geometry metrics, support flags, and warnings from that retained sta
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 SelfHeatingExperimentContext(
     medium: str | None = None,
     flow_condition: str | None = None,
@@ -338,7 +374,7 @@ a residual magnitude as acceptable still requires an experiment-specific basis.
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 estimate_zero_power_fit_uncertainty(
     result: ZeroPowerResistanceFitResult,
 ) -> ZeroPowerResistanceFitUncertaintyResult
@@ -403,7 +439,7 @@ the supplied absolute resistance uncertainties define that covariance directly.
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 evaluate_zero_power_fit_temperatures(
     result: ZeroPowerResistanceFitResult,
     *,
@@ -443,7 +479,7 @@ reported as a transferable self-heating coefficient or dissipation constant.
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 propagate_zero_power_fit_temperature_uncertainty(
     result: ZeroPowerResistanceFitTemperatureResult,
 ) -> ZeroPowerResistanceFitTemperatureUncertaintyResult
@@ -496,7 +532,7 @@ propagation_method: "first_order_fit_parameter_covariance"
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 evaluate_self_heating_coefficient(
     result: ZeroPowerResistanceFitTemperatureResult,
 ) -> SelfHeatingCoefficientResult
@@ -568,7 +604,7 @@ estimate.
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 propagate_self_heating_coefficient_uncertainty(
     result: SelfHeatingCoefficientResult,
 ) -> SelfHeatingCoefficientUncertaintyResult
@@ -617,7 +653,7 @@ propagation_method: "first_order_fit_parameter_covariance"
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 evaluate_two_current_temperatures(
     result: TwoCurrentZeroPowerResult,
     *,
@@ -655,7 +691,7 @@ ambient temperature or prove that the experiment was thermally stable.
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 TwoCurrentInputStandardUncertainties(
     *,
     low_current_standard_uncertainty_a: float,
@@ -700,7 +736,7 @@ that same order.
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 TwoCurrentInputCorrelationMatrix(
     correlation_matrix: tuple[tuple[float, float, float, float], ...],
 )
@@ -729,7 +765,7 @@ correlations with a `TwoCurrentInputStandardUncertainties` object and returns th
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 propagate_two_current_zero_power_uncertainty(
     result: TwoCurrentZeroPowerResult,
     *,
@@ -775,7 +811,7 @@ shown above.
 
 **Introduced in:** rtd-sensor 0.8.0
 
-```python
+```text
 propagate_two_current_temperature_uncertainty(
     result: TwoCurrentSelfHeatingTemperatureResult,
     *,

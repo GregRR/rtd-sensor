@@ -28,7 +28,7 @@ PlatinumResistorToleranceClass = Literal[
 **Introduced in:** project release 0.3.0 (`pt100-core`); current import path
 since rtd-sensor 0.4.0.
 
-```python
+```text
 thermometer_tolerance_c(
     temperature_c: float,
     *,
@@ -46,7 +46,7 @@ unsupported selections.
 **Introduced in:** project release 0.3.0 (`pt100-core`); current import path
 since rtd-sensor 0.4.0.
 
-```python
+```text
 platinum_resistor_tolerance_c(
     temperature_c: float,
     *,

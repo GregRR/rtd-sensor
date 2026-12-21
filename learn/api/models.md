@@ -26,7 +26,7 @@ temperature_sensitivity_celsius_per_ohm(temperature_c) -> float
 **Introduced in:** project release 0.3.0 (`pt100-core`); available as
 `rtd_sensor.models.IEC60751RTDModel` since rtd-sensor 0.4.0.
 
-```python
+```text
 IEC60751RTDModel(
     r0_ohms: float,
     name: str = "IEC 60751 RTD",
@@ -40,7 +40,7 @@ IEC60751RTDModel(
 **Introduced in:** project release 0.3.0 (`pt100-core`); available as
 `rtd_sensor.models.CallendarVanDusenRTDModel` since rtd-sensor 0.4.0.
 
-```python
+```text
 CallendarVanDusenRTDModel(
     *,
     r0_ohms: float,
@@ -58,7 +58,7 @@ CallendarVanDusenRTDModel(
 
 **Introduced in:** rtd-sensor 0.4.0
 
-```python
+```text
 PolynomialRTDModel(
     *,
     reference_resistance_ohms: float,
@@ -75,7 +75,7 @@ PolynomialRTDModel(
 
 **Introduced in:** rtd-sensor 0.4.0
 
-```python
+```text
 PiecewisePolynomialSegment(
     *,
     minimum_temperature_c: float,
@@ -89,7 +89,7 @@ PiecewisePolynomialSegment(
 
 **Introduced in:** rtd-sensor 0.4.0
 
-```python
+```text
 PiecewisePolynomialRTDModel(
     *,
     reference_resistance_ohms: float,
@@ -105,7 +105,7 @@ PiecewisePolynomialRTDModel(
 
 **Introduced in:** rtd-sensor 0.5.0
 
-```python
+```text
 TabulatedRTDPoint(*, temperature_c: float, resistance_ohms: float)
 ```
 
@@ -113,7 +113,7 @@ TabulatedRTDPoint(*, temperature_c: float, resistance_ohms: float)
 
 **Introduced in:** rtd-sensor 0.5.0
 
-```python
+```text
 TabulatedRTDModel(
     *,
     points: Sequence[TabulatedRTDPoint],

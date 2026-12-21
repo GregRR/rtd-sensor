@@ -74,8 +74,8 @@ from rtd_sensor import catalog, exceptions
 
 try:
     catalog.get_model("pt200")
-except exceptions.UnknownRTDModelError:
-    ...
+except exceptions.UnknownRTDModelError as exc:
+    print(f"Unknown model: {exc}")
 ```
 
 The catalog intentionally provides no user registration API. User-defined

@@ -21,22 +21,22 @@ experiment-design failures are added in 0.9.0.
 ```python
 from rtd_sensor import exceptions, pt100
 
+measured_resistance = 500.0  # Ω, above the Pt100 model range
 try:
     temperature_c = pt100.resistance_to_celsius(measured_resistance)
-except exceptions.RTDOutOfRangeError:
-    # Resistance was supplied, but it is outside this RTD model's range.
-    ...
+except exceptions.RTDOutOfRangeError as exc:
+    print(f"Reading outside the Pt100 range: {exc}")
 ```
 
 ## Catch package-owned RTD domain failures
 
 ```python
-from rtd_sensor import exceptions
+from rtd_sensor import catalog, exceptions
 
 try:
-    ...
+    probe = catalog.get_model("unknown-probe")
 except exceptions.RTDError as exc:
-    ...
+    print(f"RTD configuration failed: {exc}")
 ```
 
 Use this when your application wants one branch for package-owned RTD domain
@@ -69,15 +69,27 @@ physical values are explicitly rejected.
 
 ## Acquisition exceptions remain acquisition exceptions
 
+Simulate a disconnected reader and check that the caller receives the
+original acquisition error.
+
 ```python
 from rtd_sensor import measurement, pt100
 
-# If hardware_reader.read_resistance_ohms() raises a driver-specific SPI error,
-# that error propagates. It is not converted into RTDOutOfRangeError.
-temperature_c = measurement.read_temperature_celsius(
-    hardware_reader,
-    model=pt100,
-)
+failure = ConnectionError("SPI device disconnected")
+
+
+class DisconnectedReader:
+    def read_resistance_ohms(self) -> float:
+        raise failure
+
+
+try:
+    measurement.read_temperature_celsius(DisconnectedReader(), model=pt100)
+except ConnectionError as exc:
+    assert exc is failure
+    print(exc)
+else:
+    raise AssertionError("Expected the acquisition error")
 ```
 
 This allows the application to distinguish “could not acquire resistance” from

@@ -36,17 +36,25 @@ interoperability contract is the resistance value, not a vendor API.
 
 ## Direct composition
 
+This example replays two recorded readings in ohms. In a live application,
+pass the driver's compensated resistance function to `HardwareReader`.
+
 ```python
+from collections.abc import Callable
+
 from rtd_sensor import measurement, pt100
 
 
 class HardwareReader:
+    def __init__(self, acquire: Callable[[], float]):
+        self.acquire = acquire
+
     def read_resistance_ohms(self) -> float:
-        # Driver-specific acquisition and compensation happen here.
-        return read_compensated_rtd_resistance()
+        return self.acquire()
 
 
-reader = HardwareReader()
+readings = iter([119.3971, 119.3971])
+reader = HardwareReader(lambda: next(readings))
 temperature_c = measurement.read_temperature_celsius(reader, model=pt100)
 ```
 
@@ -70,6 +78,8 @@ The exact MAX31865 library, board, reference resistor, 2/3/4-wire handling, and
 fault registers remain acquisition concerns.
 
 ## Calibrated model composition
+
+Use the second reading from the same reader with a characterized Pt100.
 
 ```python
 from rtd_sensor import measurement

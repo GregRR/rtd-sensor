@@ -11,7 +11,7 @@ The public batch API was **introduced in rtd-sensor 0.6.0**.
 
 **Introduced in:** rtd-sensor 0.6.0
 
-```python
+```text
 celsius_to_resistance(
     model: RTDModel,
     temperatures_c: Iterable[float],
@@ -26,7 +26,7 @@ returned.
 
 **Introduced in:** rtd-sensor 0.6.0
 
-```python
+```text
 resistance_to_celsius(
     model: RTDModel,
     resistances_ohms: Iterable[float],

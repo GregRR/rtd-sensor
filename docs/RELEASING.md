@@ -180,6 +180,12 @@ git diff --check
 git status --short
 ```
 
+Pytest executes the runnable Python examples in `learn/` in page order.
+Use `uv run --locked pytest tests/test_learn_examples.py` to run just those
+checks. Give each page its own setup and use `text` fences for signatures
+and historical imports. Examples that demonstrate a failure should catch
+the specific expected exception.
+
 All checks must pass. Any failure must be understood and consciously resolved;
 an unexplained failure is release-blocking.
 
@@ -228,8 +234,23 @@ installed distribution rather than the source checkout:
 - [ ] the legacy `rtd` package is absent;
 - [ ] representative built-in conversion succeeds; and
 - [ ] representative public APIs, including catalog/model composition, batch
-      conversion, calibration fitting, self-heating analysis, and portable-model
-      round trips, are importable and usable.
+      conversion, calibration fitting, self-heating analysis, polynomial and
+      tabulated portable round trips, and all three calibration planners,
+      are importable and usable.
+
+The release workflow runs `tests/test_release_smoke.py` for each distribution
+on Python 3.11 and 3.14. To repeat a check from the repository root, set
+`RELEASE_TAG` to the intended tag, `SMOKE_PYTHON_VERSION` to the expected
+major and minor version, and `SMOKE_PYTHON` to the clean environment's
+interpreter after installing the artifact.
+
+```bash
+RELEASE_TAG="${RELEASE_TAG:?}" SMOKE_PYTHON_VERSION="${SMOKE_PYTHON_VERSION:?}" \
+  "${SMOKE_PYTHON:?}" -I tests/test_release_smoke.py
+```
+
+Isolated mode ignores `PYTHONPATH`. The script also checks that the imported
+package belongs to the installation in that environment.
 
 ## 7. User-facing installation and quickstart test
 

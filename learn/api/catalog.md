@@ -13,7 +13,7 @@ The public catalog API was **introduced in rtd-sensor 0.5.0**.
 
 **Introduced in:** rtd-sensor 0.5.0
 
-```python
+```text
 supported_models() -> tuple[str, ...]
 ```
 
@@ -23,7 +23,7 @@ Returns canonical IDs for all verified built-ins.
 
 **Introduced in:** rtd-sensor 0.5.0
 
-```python
+```text
 get_model(model_id: str) -> RTDModel
 ```
 
@@ -34,7 +34,7 @@ ID and `UnknownRTDModelError` for an unsupported ID.
 
 **Introduced in:** rtd-sensor 0.5.0
 
-```python
+```text
 model_info(model_id: str) -> BuiltinRTDModelInfo
 ```
 
@@ -44,7 +44,7 @@ Returns immutable metadata for the built-in ID.
 
 **Introduced in:** rtd-sensor 0.5.0
 
-```python
+```text
 RTDSourceReference(*, citation: str, url: str | None = None)
 ```
 
@@ -52,7 +52,7 @@ RTDSourceReference(*, citation: str, url: str | None = None)
 
 **Introduced in:** rtd-sensor 0.5.0
 
-```python
+```text
 BuiltinRTDModelInfo(
     *,
     model_id: str,
