@@ -2692,12 +2692,17 @@ definition without moving them into the core scientific model.
 
 ### Characteristic comparison research
 
-The [Playground study](CHARACTERISTIC_COMPARISON.md) compares paired
-observations with explicitly named fixed catalog models. Its counterexamples
-show why a resistance scale and a normalized characteristic must remain
-separate concepts. The experiment retains signed residuals, ambiguous
-outcomes and range failures. It leaves the model protocol, catalog, selection
-rules and public package API unchanged pending the 0.9.0 promotion decision.
+The [0.9.0 review](CHARACTERISTIC_COMPARISON.md#promotion-decision) deferred
+the public characteristic-comparison API until after 1.0. The model protocol,
+catalog and model selection rules remain unchanged.
+
+The [Playground experiment](../learn/experiments/compare-curves.md) checks
+which fixed catalog models agree with the observations within a caller's
+resistance limit. Each model specifies both a curve shape and a reference
+resistance. If the actual reference resistance differs from the nominal value,
+even a unique match can point to the wrong curve shape. The experiment
+preserves signed residuals, ambiguous outcomes and range failures without
+identifying a physical sensor or switching models.
 
 ### Generic polynomial characteristics
 
@@ -3071,6 +3076,7 @@ The following decisions remain intentionally deferred:
 4. The exact production embedded repository/API boundary after real MCU implementation experience exists.
 5. Whether generated C/C++ deployment artifacts or lookup tables provide enough demonstrated benefit to become maintained public outputs.
 6. A richer public calibration-certificate metadata schema beyond the provenance needed to reconstruct and audit a model.
+7. After 1.0, whether a [characteristic-comparison API](#characteristic-comparison-research) should check fixed nominal models or also account for uncertainty in reference resistance.
 
 
 

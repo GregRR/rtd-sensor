@@ -1,13 +1,11 @@
 # Can observations distinguish RTD characteristics?
 
-**0.9.0 promotion review · Recommendation for discussion**
+**0.9.0 decision · Public characteristic-comparison API deferred until after 1.0**
 
-Keep the [Playground experiment](../learn/experiments/compare-curves.md)
-and [validation corpus](../tests/test_playground_comparison.py). Defer a
-public characteristic-comparison API unless the intended question about
-reference resistance is resolved before scope freeze. The package API is
-unchanged. This review records a recommendation, leaving the release decision
-open.
+The [Playground experiment](../learn/experiments/compare-curves.md) and
+[validation corpus](../tests/test_playground_comparison.py) remain available.
+The comparison function stays in the downloadable example, outside the
+supported `rtd_sensor` API.
 
 ## What the experiment answers
 
@@ -138,7 +136,7 @@ evidence. [VIM 2.47](https://jcgm.bipm.org/vim/en/2.47.html) concerns
 compatibility of measurement results and the uncertainty of their difference.
 The fixed-limit exercise makes a narrower numerical comparison.
 
-## Promotion decision for discussion
+## Promotion decision
 
 | ROADMAP criterion | Assessment |
 |---|---|
@@ -148,10 +146,14 @@ The fixed-limit exercise makes a narrower numerical comparison.
 | Value outside the Playground | Three workflows are credible. Check a controller's configured curve against supplier rows, audit a recorded calibration against its asserted model, or compare an independent implementation's exported observations with catalog predictions. Existing conformance vectors remain authoritative for conformance claims. |
 | Bounded pre-1.0 commitment | Bounded for fixed catalog models. A broader commitment would leave the treatment of reference scale unresolved. |
 
-**Recommendation.** Keep the experiment available and leave the public
-namespace unchanged. Decide whether fixed-model screening alone merits a
-maintained interface. If the scope remains characteristic inference and any
-gate stays open at freeze, record the post-1.0 deferral required by the
-[roadmap](ROADMAP.md#characteristic-compatibility-and-identifiability-promotion-gate).
-An uncertainty-aware API is optional under the gate. Its absence alone is
-not a reason to defer.
+The [roadmap](ROADMAP.md#characteristic-compatibility-and-identifiability-promotion-gate)
+required all five criteria for promotion. The experiment gives a clear answer
+for fixed nominal models. In the [reference-resistance example](#unknown-reference-resistance),
+only a nickel model passes the limit for a simulated platinum sensor. That
+result shows why a public API would need to specify what a match means and
+how it treats reference resistance. Criteria 2 and 5 remain unresolved.
+An uncertainty-aware API was optional.
+
+After 1.0, a future review can consider whether checking fixed nominal models
+alone warrants a supported API. Comparing curve shapes with an unknown
+reference resistance would require separate assumptions and validation.

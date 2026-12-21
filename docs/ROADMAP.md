@@ -68,7 +68,7 @@ provenance, independent validation, range, and tests are support-ready.
 - **0.7.0:** calibration and statistical foundation; published 2026-08-21.
 - **0.8.0:** self-heating characterization and zero-power correction; published 2026-08-28.
 - **0.9.0:** calibration experiment design, tabulated interoperability completion,
-  characteristic-compatibility promotion decision, and pre-1.0 API review.
+  characteristic comparison in the Playground, and pre-1.0 API review.
 - **1.0.0:** stability release for the mature scientific, calibration, uncertainty,
   portability, and interoperability interfaces.
 - **Item 12:** version-independent characteristic expansion; it does not move a
@@ -221,18 +221,15 @@ or explicitly deferred before the 1.0 compatibility commitment.
 
 #### Characteristic compatibility and identifiability promotion gate
 
-The [promotion study](CHARACTERISTIC_COMPARISON.md) records the validation
-cases, uncertainty analysis and a recommendation for discussion. The
-[Playground experiment](../learn/experiments/compare-curves.md) compares
-fixed nominal models. The decision about public scope remains open.
+**Decision for 0.9.0 — defer the public characteristic-comparison API until
+after 1.0.** The [Playground experiment](../learn/experiments/compare-curves.md)
+remains available for comparing observations with fixed nominal models.
+The [study](CHARACTERISTIC_COMPARISON.md#promotion-decision) shows that a
+small change in reference resistance can make a different characteristic
+appear to be the only match. That leaves the meaning of a match and the
+scope of a public API unresolved (criteria 2 and 5).
 
-Research and Playground prototyping for characteristic compatibility may proceed
-before the 0.9 feature/API scope is frozen. Evaluate whether
-a bounded public capability for comparing observed `(temperature, resistance)` data
-against known RTD characteristics is mature enough to include before 1.0.
-
-Promote a public characteristic-comparison API into 0.9 only if **all five** of the
-following criteria are satisfied:
+Promotion required meeting **all five** criteria below.
 
 1. **Scientific validity is demonstrated.** Known-characteristic, noisy, perturbed,
    and deliberately ambiguous cases produce scientifically defensible outcomes. A
@@ -251,8 +248,8 @@ following criteria are satisfied:
    contracts and does not create unresolved semantics that would have to be frozen
    prematurely at 1.0.
 
-The promotion review must include a small validation corpus with expected outcomes.
-At minimum it should cover:
+The [validation corpus](../tests/test_playground_comparison.py) retains
+expected outcomes for the following cases.
 
 - clearly distinguishable candidate cases;
 - deliberately close or ambiguous candidate cases;
@@ -262,15 +259,8 @@ At minimum it should cover:
 - candidate range violations and invalid comparisons; and
 - observations inconsistent with an asserted or expected characteristic.
 
-Uncertainty-aware comparison should be investigated during prototyping, but it need
-not be mandatory for the first public API if a deterministic residual-based subset
-has honest, stable ambiguity semantics. The initial capability must not claim
-automatic sensor identification, silently select or rewrite a user's model, or infer
-identity from resistance alone.
-
-If any promotion criterion remains unsatisfied at the 0.9 scope freeze, explicitly
-defer the public API to post-1.0 while retaining the Playground prototype, validation
-corpus, and research results for later development.
+The study also examined how measurement uncertainty affects the comparison.
+An uncertainty-aware API was optional under the promotion criteria.
 
 ### 1.0.0 — stable scientific platform
 
@@ -1104,18 +1094,21 @@ measurement uncertainty. Potential outputs include:
 
 ### Characteristic compatibility and identifiability analysis
 
-If the 0.9 promotion gate does not move a bounded characteristic-comparison API
-into the pre-1.0 release sequence, retain it as an explicit post-1.0 candidate. A
-future capability may compare one or more independent `(temperature, resistance)`
+The [0.9.0 review](#characteristic-compatibility-and-identifiability-promotion-gate)
+deferred this public API until after 1.0. A future review should distinguish
+checking a fixed nominal model from comparing curve shapes when the sensor's
+reference resistance is uncertain.
+
+A future capability may compare one or more independent `(temperature, resistance)`
 observations against a caller-visible set of known characteristics and report
 inspectable residuals, range failures, candidate ordering, and whether the supplied
 evidence distinguishes the candidates.
 
-The capability must report compatibility and identifiability rather than claiming
-physical sensor detection. The lowest residual is not proof of identity, ambiguity
-must remain visible, and uncertainty-aware comparison may be added where the
-measurement evidence supports it. Automatic model switching and resistance-only
-identity inference remain out of scope.
+Any future API must preserve ambiguity and explain which candidates the
+evidence can distinguish. The lowest residual cannot establish physical
+sensor identity. The API must never infer identity from resistance alone
+or silently select or modify a user's model. Uncertainty-aware comparison
+may be added where the measurement evidence supports it.
 
 ### RTD replacement and interchangeability analysis
 
