@@ -348,6 +348,29 @@ The public `rtd_sensor.measurement.read_temperature_celsius()` helper is the app
 
 New integrations should prefer explicit `model=` composition. The existing built-in `rtd_type` string convenience and the historical Pt100 default for untyped readers remain for compatibility. `model` and `rtd_type` are mutually exclusive. If a reader itself declares `rtd_type`, an explicit model object is rejected rather than treated as an override: `RTDModel` deliberately carries no identity metadata, so the package cannot prove that the declarations describe the same characteristic. A matching explicit `rtd_type` remains valid, while a contradictory one is rejected before consuming a reading.
 
+Resolve the optional `reader.rtd_type` once per call using normal Python
+attribute lookup before acquiring resistance. This honors instance attributes,
+properties and dynamic declarations such as `__getattr__`. Validate the
+returned value as a canonical built-in ID even when the caller supplies a
+selection. A declaration of `None`, an empty string or an unknown ID raises
+`RTDModelSelectionError`. Only an absent declaration permits the implicit
+Pt100 default.
+
+Runtime protocol checks cannot reliably determine this identity. In Python
+3.11 the presence check can invoke a getter before the actual read. In
+3.12–3.14 static protocol inspection misses IDs provided by `__getattr__`.
+For a dynamic Pt500 reader returning 100 Ω, missing the declaration changes
+the inferred temperature from approximately −196.572 °C to 0 °C. Both
+conversions are within range, so range checks cannot detect the mistake.
+
+On `AttributeError`, preserve an error naming another missing attribute.
+Otherwise use `inspect.getattr_static` to check whether the reader declares
+`rtd_type` without running its getter again. A failed property or an unset
+slot propagates the original exception. With no static declaration, a
+dynamic lookup reporting `rtd_type` absent follows Python's usual missing
+attribute convention. Dynamic readers should signal a configuration failure
+with a distinct exception if they cannot supply their identity.
+
 The helper deliberately preserves failure ownership. Exceptions raised while acquiring resistance propagate as acquisition failures, and exceptions raised by the selected model propagate as model/conversion failures. The public exception taxonomy provides stable package-owned model-side distinctions while preserving this boundary: the composition seam must not translate hardware failures or arbitrary third-party model failures into RTD-domain failures.
 
 `rtd_sensor.simulation.read_temperature_celsius` remains an exact compatibility re-export of the neutral helper. Higher-level channel objects that bind hardware configuration, a reader, a model, labels, or control behavior belong in application/hardware packages rather than this scientific core.

@@ -14,7 +14,8 @@ hardware obtains resistance.
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from inspect import getattr_static
+from typing import Protocol
 
 from . import catalog as _catalog
 from ._protocols import RTDModel as _RTDModel
@@ -35,14 +36,28 @@ class ResistanceReader(Protocol):
         ...
 
 
-@runtime_checkable
-class _ModelAwareResistanceReader(ResistanceReader, Protocol):
-    """Internal compatibility protocol for readers that declare a built-in ID."""
+_MISSING = object()
 
-    @property
-    def rtd_type(self) -> str:
-        """Return the built-in RTD model ID represented by this reader."""
-        ...
+
+def _reader_rtd_type(reader: ResistanceReader) -> str | None:
+    """Read the optional identity once, including dynamic declarations."""
+    attribute = "rtd_type"
+    try:
+        value: object = getattr(reader, attribute)
+    except AttributeError as error:
+        # A missing dependency or a failed descriptor is not an untyped
+        # reader. Static inspection here never calls the getter a second time.
+        if error.name not in (None, attribute) or (
+            getattr_static(reader, attribute, _MISSING) is not _MISSING
+        ):
+            raise
+        return None
+
+    if not isinstance(value, str):
+        raise RTDModelSelectionError(
+            f"Reader-declared RTD type must be a string; got {type(value).__name__}"
+        )
+    return value
 
 
 def read_temperature_celsius(
@@ -60,8 +75,9 @@ def read_temperature_celsius(
 
     Readers without a declared RTD type default to Pt100 when neither selection
     argument is supplied, preserving the historical simulation behavior. A
-    reader-declared built-in type is honored when no explicit selection is made
-    and must agree with an explicitly supplied ``rtd_type``.
+    reader-declared built-in type is read once per call before acquisition,
+    including declarations supplied by a property or ``__getattr__``. It must
+    agree with an explicitly supplied ``rtd_type``. A declared ``None`` is invalid.
 
     An explicit model cannot be combined with ``rtd_type`` or with a reader
     that declares ``rtd_type``. The structural RTDModel protocol deliberately
@@ -77,21 +93,11 @@ def read_temperature_celsius(
         RTDModelSelectionError: If model-selection declarations conflict or are
             ambiguous, or if a selected built-in RTD type is unsupported.
     """
-    declared_type: str | None = None
-
-    if isinstance(reader, _ModelAwareResistanceReader):
-        # Runtime-checkable protocols verify attribute presence, not the runtime
-        # value type supplied by an arbitrary third-party object.
-        declared_value: object = reader.rtd_type
-        if not isinstance(declared_value, str):
-            raise RTDModelSelectionError(
-                "Reader-declared RTD type must be a string; "
-                f"got {type(declared_value).__name__}"
-            )
-        declared_type = declared_value
-        # A declaration must remain valid even when the caller supplies another
-        # selection mechanism; an invalid/stale identity cannot be bypassed.
-        _model_for_rtd_type(declared_type)
+    # Validate the declaration even when the caller supplies a selection.
+    declared_type = _reader_rtd_type(reader)
+    declared_model = (
+        _model_for_rtd_type(declared_type) if declared_type is not None else None
+    )
 
     if model is not None and rtd_type is not None:
         raise RTDModelSelectionError("Specify either model or rtd_type, not both")
@@ -111,8 +117,10 @@ def read_temperature_celsius(
                 f"Explicit RTD type {rtd_type!r} conflicts with "
                 f"reader-declared RTD type {declared_type!r}"
             )
+    elif declared_model is not None:
+        selected_model = declared_model
     else:
-        selected_model = _model_for_rtd_type(declared_type or "pt100")
+        selected_model = _model_for_rtd_type("pt100")
 
     resistance = reader.read_resistance_ohms()
     return selected_model.resistance_to_celsius(resistance)

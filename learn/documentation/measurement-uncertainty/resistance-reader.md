@@ -59,8 +59,16 @@ an explicit model selection is usually clearer.
 
 ## Model-aware readers
 
-The built-in simulation readers declare an `rtd_type`. If no explicit selection
-is supplied, that declared built-in type is honored.
+Built-in simulation readers declare an `rtd_type`. Third-party readers can
+also supply this ID through an attribute, a property or `__getattr__`.
+The helper checks it once per call before reading resistance. For example,
+100 Ω from a reader declaring `pt500` gives about −196.572 °C. The same
+resistance from a neutral reader using the Pt100 default gives 0 °C.
+
+Leave `rtd_type` absent for a neutral reader. Setting it to `None` raises
+`RTDModelSelectionError`. If you implement `__getattr__`, reserve
+`AttributeError` for a missing attribute. Raise a distinct exception when
+the configured sensor identity cannot be retrieved so acquisition stops.
 
 Conflicting declarations are rejected. For example, a reader declaring
 `pt1000` cannot be explicitly interpreted as `pt100`.

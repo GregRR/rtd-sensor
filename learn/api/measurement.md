@@ -48,7 +48,11 @@ Selection rules:
   `rtd_type`.
 - A reader-declared `rtd_type` must agree with an explicit `rtd_type`.
 
-Selection conflicts raise `RTDModelSelectionError`. Reader and model exceptions
-otherwise propagate unchanged.
+The helper reads the optional `reader.rtd_type` once per call, including
+properties and values supplied by `__getattr__`. A declaration must be a
+canonical built-in ID. Invalid values (including `None`) and conflicting
+selections raise `RTDModelSelectionError` before the reader supplies a
+resistance. A failing property propagates its exception, including
+`AttributeError`. Acquisition and conversion exceptions propagate unchanged.
 
 See [ResistanceReader composition](../documentation/measurement-uncertainty/resistance-reader.md).

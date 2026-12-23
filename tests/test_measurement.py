@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import pytest
 
-from rtd_sensor import catalog, measurement, models, pt100, pt1000, simulation
+from rtd_sensor import catalog, measurement, models, pt100, pt500, pt1000, simulation
+from rtd_sensor.exceptions import RTDModelSelectionError
 
 
 def _accept_resistance_reader(
@@ -104,6 +105,140 @@ def test_untyped_reader_retains_pt100_default() -> None:
     assert measurement.read_temperature_celsius(Reader()) == pytest.approx(
         65.0, abs=1e-9
     )
+
+
+class _DynamicReader:
+    def __init__(self, declaration: object) -> None:
+        self.declaration = declaration
+        self.events: list[str] = []
+
+    def __getattr__(self, name: str) -> object:
+        if name != "rtd_type":
+            raise AttributeError(name)
+        self.events.append("declare")
+        return self.declaration
+
+    def read_resistance_ohms(self) -> float:
+        self.events.append("read")
+        return 100.0
+
+
+@pytest.mark.parametrize("explicit", [None, "pt500"])
+def test_dynamic_identity_selects_pt500_once_before_reading(
+    explicit: str | None,
+) -> None:
+    reader = _DynamicReader("pt500")
+    temperature = measurement.read_temperature_celsius(reader, rtd_type=explicit)
+    # The same 100 ohms would give exactly 0 °C with the Pt100 default.
+    assert temperature == pt500.resistance_to_celsius(100.0)
+    assert reader.events == ["declare", "read"]
+
+
+def test_property_identity_is_read_once_per_call_without_caching() -> None:
+    events: list[str] = []
+    declarations = iter(("pt500", "pt100"))
+
+    class Reader:
+        @property
+        def rtd_type(self) -> str:
+            events.append("declare")
+            return next(declarations)
+
+        def read_resistance_ohms(self) -> float:
+            events.append("read")
+            return 100.0
+
+    reader = Reader()
+    assert measurement.read_temperature_celsius(reader) == pt500.resistance_to_celsius(
+        100.0
+    )
+    assert measurement.read_temperature_celsius(reader) == 0.0
+    assert events == ["declare", "read", "declare", "read"]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    [
+        (None, "must be a string"),
+        (500, "must be a string"),
+        ("", "Unsupported RTD type"),
+        ("cu10", "Unsupported RTD type"),
+    ],
+)
+def test_invalid_dynamic_identity_cannot_be_overridden(
+    declaration: object, message: str
+) -> None:
+    reader = _DynamicReader(declaration)
+    with pytest.raises(RTDModelSelectionError, match=message):
+        measurement.read_temperature_celsius(reader, rtd_type="pt500")
+    assert reader.events == ["declare"]
+
+
+def test_dynamic_identity_conflicts_do_not_consume_a_reading() -> None:
+    reader = _DynamicReader("pt500")
+    with pytest.raises(RTDModelSelectionError, match="conflicts with"):
+        measurement.read_temperature_celsius(reader, rtd_type="pt100")
+    with pytest.raises(RTDModelSelectionError, match="explicit RTD model"):
+        measurement.read_temperature_celsius(reader, model=pt500)
+    assert reader.events == ["declare", "declare"]
+
+
+@pytest.mark.parametrize(
+    "failure", [AttributeError("missing sensor"), OSError("offline")]
+)
+def test_property_failure_propagates_before_acquisition(failure: Exception) -> None:
+    class Reader:
+        @property
+        def rtd_type(self) -> str:
+            raise failure
+
+        def read_resistance_ohms(self) -> float:
+            raise AssertionError("A failed declaration must stop acquisition")
+
+    with pytest.raises(type(failure)) as caught:
+        measurement.read_temperature_celsius(Reader())
+    assert caught.value is failure
+
+
+def test_dynamic_lookup_preserves_failure_of_another_attribute() -> None:
+    class Reader:
+        def __getattr__(self, name: str) -> str:
+            if name == "rtd_type":
+                return self.sensor_id
+            raise AttributeError(name)
+
+        def read_resistance_ohms(self) -> float:
+            raise AssertionError("A failed declaration must stop acquisition")
+
+    with pytest.raises(AttributeError, match="sensor_id"):
+        measurement.read_temperature_celsius(Reader())
+
+
+def test_untyped_dynamic_reader_accepts_default_and_explicit_model() -> None:
+    class Reader:
+        def __getattr__(self, name: str) -> object:
+            raise AttributeError(name)
+
+        def read_resistance_ohms(self) -> float:
+            return 100.0
+
+    reader = Reader()
+    assert measurement.read_temperature_celsius(reader) == 0.0
+    assert measurement.read_temperature_celsius(reader, model=pt500) == (
+        pt500.resistance_to_celsius(100.0)
+    )
+
+
+def test_uninitialized_identity_slot_cannot_trigger_pt100_default() -> None:
+    class Reader:
+        __slots__ = ("rtd_type",)
+        rtd_type: str
+
+        def read_resistance_ohms(self) -> float:
+            raise AssertionError("An unset identity slot must stop acquisition")
+
+    with pytest.raises(AttributeError, match="rtd_type"):
+        measurement.read_temperature_celsius(Reader())
 
 
 def test_explicit_model_and_rtd_type_are_mutually_exclusive() -> None:
