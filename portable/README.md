@@ -56,7 +56,9 @@ scientific validity of the resulting model.
 Reconstruction checks that resistance and both local sensitivities remain
 finite and positive across the declared range. For normalized curves this
 includes scaling the interior slope extrema by the reference resistance
-and checking both sides of piecewise joins.
+and checking both sides of piecewise joins. The Python loader also requires
+the IEC 60751 model's endpoint resistances to increase strictly after
+binary64 scaling by the reference resistance.
 
 `format_version` is an integer-valued JSON number. JSON Schema treats `1` and
 `1.0` as the same integer-valued number, and the Python loader accepts both as

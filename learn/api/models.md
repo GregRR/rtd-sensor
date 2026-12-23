@@ -35,6 +35,11 @@ IEC60751RTDModel(
 )
 ```
 
+Both limits are inclusive. The resistance calculated at each endpoint
+converts back to that exact temperature. Construction raises
+`InvalidRTDModelError` if the endpoint resistances fail to increase
+strictly after floating-point rounding.
+
 ## `CallendarVanDusenRTDModel`
 
 **Introduced in:** project release 0.3.0 (`pt100-core`); available as

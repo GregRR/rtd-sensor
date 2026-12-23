@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+* `IEC60751RTDModel` now returns exact declared temperatures for endpoint resistances and keeps valid inverse results within the declared range. This prevents spurious uncertainty propagation failures. Construction rejects limits whose resistances are indistinguishable after rounding.
 * `model_to_portable_definition()` now raises `TypeError` for model subclasses. Earlier exports could silently lose custom conversions and sensitivities. The version-1 schema and loader are unchanged.
 * `read_temperature_celsius()` now reads a reader's optional `rtd_type` once per call across Python 3.11–3.14. Dynamic declarations select the correct model, and a failing identity property stops acquisition before a reading is consumed.
 * `fit_callendar_van_dusen()` now requires a supplied or fitted `c` when any observation or part of the declared model range falls below 0 °C. Previously, narrowing the range could silently treat a missing `c` as zero and bias the fit. An explicit `c=0.0` remains valid.

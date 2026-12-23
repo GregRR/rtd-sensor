@@ -52,6 +52,12 @@ A calibration or application may justify a narrower interval than the complete
 IEC characteristic. The model enforces the range you declare so downstream
 code does not silently use the characterization outside its intended scope.
 
+Both endpoints are included. For example, a probe rated up to 25 °C can
+convert its resistance at 25 °C back to exactly 25 °C and evaluate the
+local sensitivity there. A resistance above that limit raises
+`RTDOutOfRangeError`. If you choose limits so close that their resistances
+round to the same value, construction raises `InvalidRTDModelError`.
+
 Defaults are available for the full IEC range, but for an individually
 characterized sensor it is usually better to record the range actually supported
 by the source or calibration.

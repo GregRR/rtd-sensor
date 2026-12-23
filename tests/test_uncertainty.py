@@ -236,6 +236,46 @@ def test_model_sensitivity_enforces_declared_temperature_range() -> None:
         model.temperature_sensitivity_celsius_per_ohm(101.0)
 
 
+@pytest.mark.parametrize(
+    ("lower", "upper", "temperature", "resistance", "slope"),
+    [
+        (0.0, 25.0, 25.0, 109.73465625, 0.3879425),
+        (-100.0, -25.0, -100.0, 60.255840000000006, 0.4053081),
+    ],
+)
+def test_restricted_iec_endpoint_uncertainty_uses_local_derivative(
+    lower: float, upper: float, temperature: float, resistance: float, slope: float
+) -> None:
+    # A single absolute-uncertainty observation at 0 °C gives R0 = 100 Ω
+    # and u(R0) = 0.01 Ω even for an independently declared subzero range.
+    fit = fit_iec60751_r0(
+        (CalibrationObservation(0.0, 100.0, standard_uncertainty_ohms=0.01),),
+        minimum_temperature_c=lower,
+        maximum_temperature_c=upper,
+    )
+    assert fit.model.celsius_to_resistance(temperature) == resistance
+    measured = uncertainty.propagate_resistance_uncertainty(
+        resistance, 0.02, model=fit.model
+    )
+    assert measured.temperature_c == temperature
+    assert measured.temperature_standard_uncertainty_c == pytest.approx(
+        0.02 / slope, rel=1e-14
+    )
+
+    # At fixed measured R, dT/dR0 = -(R/R0) / (dR/dT).
+    fitted = uncertainty.propagate_fit_covariance_to_temperature(
+        resistance, fit_result=fit
+    )
+    assert fitted.temperature_c == temperature
+    derivative = -(resistance / 100.0) / slope
+    assert fitted.parameter_sensitivity_vector == pytest.approx(
+        (derivative,), rel=1e-14
+    )
+    assert fitted.temperature_standard_uncertainty_c == pytest.approx(
+        abs(derivative) * 0.01, rel=1e-14
+    )
+
+
 def test_fit_covariance_propagates_iec_r0_variance_to_resistance() -> None:
     fit = fit_iec60751_r0(
         (

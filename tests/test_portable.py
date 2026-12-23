@@ -69,6 +69,21 @@ def test_characterized_iec_model_round_trip_preserves_behavior_and_range() -> No
     assert loaded.model.minimum_temperature_c == -50.0
     assert loaded.model.maximum_temperature_c == 250.0
     _assert_behavior_matches(model, loaded.model, [-50.0, 0.0, 100.0, 250.0])
+    for endpoint in (-50.0, 250.0):
+        resistance = model.celsius_to_resistance(endpoint)
+        assert loaded.model.resistance_to_celsius(resistance) == endpoint
+
+
+def test_portable_iec_rejects_indistinguishable_resistance_limits() -> None:
+    artifact = portable.model_to_portable_definition(IEC60751RTDModel(100))
+    definition = artifact["definition"]
+    assert isinstance(definition, dict)
+    definition["minimum_temperature_c"] = 25.0
+    definition["maximum_temperature_c"] = math.nextafter(25.0, math.inf)
+    with pytest.raises(
+        InvalidPortableModelDefinitionError, match="endpoint resistances"
+    ):
+        portable.model_from_portable_definition(artifact)
 
 
 def test_fitted_iec_r0_can_be_reconstructed_without_refitting() -> None:

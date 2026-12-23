@@ -74,6 +74,15 @@ def test_fit_iec60751_r0_recovers_exact_characterized_model() -> None:
     assert result.evidence.solver == "closed_form_single_parameter_least_squares"
 
 
+def test_fit_iec60751_r0_rejects_an_ambiguous_output_range() -> None:
+    with pytest.raises(RTDFitError, match="endpoint resistances"):
+        fit_iec60751_r0(
+            (CalibrationObservation(0, 100),),
+            minimum_temperature_c=25.0,
+            maximum_temperature_c=math.nextafter(25.0, math.inf),
+        )
+
+
 def test_fit_iec60751_r0_retains_observed_minus_fitted_residuals() -> None:
     observations = (
         CalibrationObservation(0.0, 100.0),

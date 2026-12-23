@@ -301,6 +301,33 @@ The package should not silently clamp physical measurements. One narrow numerica
 
 Physical numerical inputs also reject Python Boolean values explicitly. Although `bool` is a subclass of `int`, silently interpreting `True` as `1.0` or `False` as `0.0` can turn a programming flag into a plausible resistance, temperature, coefficient, or uncertainty. Boolean control parameters such as simulation `repeat` remain ordinary booleans. Other float-convertible numeric inputs retain the existing coercion behavior.
 
+### Declared IEC 60751 endpoints
+
+An `IEC60751RTDModel` can restrict the shared PT-385 curve to a closed
+interval `[a, b]`. The full curve knows only its own limits. For example,
+with `R0 = 100 Ω`, the forward calculation at 25 °C gives 109.73465625 Ω.
+The full-curve inverse can return 25.000000000000014 °C. If `b = 25 °C`,
+using that result to evaluate `dT/dR` would fail the model's temperature
+check during uncertainty propagation.
+
+At construction, retain the binary64 forward values `R(a)` and `R(b)`.
+Require `R(a) < R(b)` after scaling by `R0`. Distinct temperatures and even
+distinct normalized ratios can produce the same resistance in ohms. Such
+an interval has no unique endpoint inverse and raises `InvalidRTDModelError`.
+Fitting and portable reconstruction apply the same rule through the model
+constructor. The resistance limits are derived values and stay out of the
+portable definition.
+
+Validate each measured resistance strictly against `[R(a), R(b)]` before
+division by `R0`. Even the first representable value outside either limit
+raises `RTDOutOfRangeError`. Exact matches return `a` or `b` directly.
+For an interior measurement, monotonicity places the mathematical inverse
+inside the declared range. The full-curve calculation can still round
+outside it, even for a resistance one float inward from a boundary.
+Restrict the computed temperature to `[a, b]` in that case, preserving every
+in-range inverse result. This introduces no tolerance on measured resistance
+or on the temperature supplied to a sensitivity calculation.
+
 ## 7. Simulation
 
 Simulation should support two levels.

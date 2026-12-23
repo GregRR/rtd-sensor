@@ -57,7 +57,8 @@ class IEC60751RTDModel:
     or calibrated R0 value but still uses the standard IEC 60751 curve.
     The optional temperature limits can restrict the model to a probe's
     declared or calibrated operating range without changing the
-    underlying standardized curve.
+    underlying standardized curve. The endpoint resistances must be distinct
+    and convert back to the declared temperatures exactly.
 
     Args:
         r0_ohms: Sensor resistance at 0 °C in ohms.
@@ -68,9 +69,9 @@ class IEC60751RTDModel:
             should be used.
 
     Raises:
-        ValueError: If R0 or either temperature limit is invalid, if the
-            limits are reversed, or if the declared range extends beyond
-            the IEC 60751 PT-385 curve implemented by this package.
+        InvalidRTDModelError: If R0 or the declared limits are invalid,
+            the interval extends beyond the IEC 60751 PT-385 curve, or
+            the endpoint resistances do not increase strictly.
     """
 
     r0_ohms: float
@@ -78,6 +79,9 @@ class IEC60751RTDModel:
     minimum_temperature_c: float = _curves.IEC_60751_PT385.minimum_temperature_c
     maximum_temperature_c: float = _curves.IEC_60751_PT385.maximum_temperature_c
     _model: _RTDModel = field(init=False, repr=False, compare=False)
+    _resistance_bounds_ohms: tuple[float, float] = field(
+        init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         r0_ohms = _as_float(self.r0_ohms, name="R0")
@@ -117,6 +121,15 @@ class IEC60751RTDModel:
         except ValueError as error:
             raise InvalidRTDModelError(str(error)) from error
 
+        # Preserve the exact forward values in ohms, before R/R0 can round.
+        lower = model.celsius_to_resistance(minimum_temperature_c)
+        upper = model.celsius_to_resistance(maximum_temperature_c)
+        if lower >= upper:
+            raise InvalidRTDModelError(
+                "Declared IEC temperature limits must produce distinct, "
+                "increasing endpoint resistances"
+            )
+        object.__setattr__(self, "_resistance_bounds_ohms", (lower, upper))
         object.__setattr__(self, "r0_ohms", model.r0_ohms)
         object.__setattr__(
             self,
@@ -140,7 +153,19 @@ class IEC60751RTDModel:
         """Convert resistance in ohms to Celsius using this RTD model."""
         resistance = _as_float(resistance_ohms, name="Resistance")
         self._validate_resistance(resistance)
-        return self._model.resistance_to_celsius(resistance)
+        lower, upper = self._resistance_bounds_ohms
+        if resistance == lower:
+            return self.minimum_temperature_c
+        if resistance == upper:
+            return self.maximum_temperature_c
+
+        # The strict ohm check and monotonicity place the inverse inside the
+        # declared interval. Even an inward neighbor can round just outside
+        # it when inverted on the full PT-385 curve (DESIGN.md, section 6).
+        temperature = self._model.resistance_to_celsius(resistance)
+        return min(
+            max(temperature, self.minimum_temperature_c), self.maximum_temperature_c
+        )
 
     def resistance_sensitivity_ohms_per_celsius(
         self,
@@ -178,13 +203,7 @@ class IEC60751RTDModel:
         if resistance_ohms <= 0.0:
             raise ValueError("Resistance must be greater than zero")
 
-        minimum_resistance = self._model.celsius_to_resistance(
-            self.minimum_temperature_c
-        )
-        maximum_resistance = self._model.celsius_to_resistance(
-            self.maximum_temperature_c
-        )
-
+        minimum_resistance, maximum_resistance = self._resistance_bounds_ohms
         if resistance_ohms < minimum_resistance:
             raise RTDOutOfRangeError("Resistance is below the declared model range")
         if resistance_ohms > maximum_resistance:
