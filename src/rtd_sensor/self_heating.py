@@ -1048,7 +1048,8 @@ class ZeroPowerResistanceFitTemperatureResult:
     The exact supplied RTD model is applied to the fitted zero-power resistance,
     every observed resistance, and every resistance predicted by the retained
     ``R = R0 + k*I²`` fit at the sampled current levels. Caller observation order is
-    preserved throughout.
+    preserved throughout. The result retains local ``dT/dR`` at zero power and
+    at each fitted temperature for all subsequent uncertainty calculations.
 
     Observed and fitted dissipated powers are reported separately. The observed
     values use the measured resistance in ``I²R``; fitted values use the fitted
@@ -1062,6 +1063,10 @@ class ZeroPowerResistanceFitTemperatureResult:
     zero_power_temperature_c: float = field(init=False)
     observed_temperatures_c: tuple[float, ...] = field(init=False)
     fitted_temperatures_c: tuple[float, ...] = field(init=False)
+    zero_power_temperature_sensitivity_celsius_per_ohm: float = field(init=False)
+    fitted_temperature_sensitivities_celsius_per_ohm: tuple[float, ...] = field(
+        init=False
+    )
 
     def __post_init__(self) -> None:
         if not isinstance(self.fit_result, ZeroPowerResistanceFitResult):
@@ -1090,9 +1095,32 @@ class ZeroPowerResistanceFitTemperatureResult:
             for resistance in evidence.fitted_resistances_ohms
         )
 
+        zero_sensitivity = _temperature_sensitivity_celsius_per_ohm(
+            self.model,
+            zero_power_temperature,
+            name="Zero-power fit temperature sensitivity",
+        )
+        # Replicates can share a derivative. Keep every observation in caller order.
+        by_temperature = {zero_power_temperature: zero_sensitivity}
+        for temperature in fitted_temperatures:
+            if temperature not in by_temperature:
+                by_temperature[temperature] = _temperature_sensitivity_celsius_per_ohm(
+                    self.model,
+                    temperature,
+                    name="Fitted self-heating temperature sensitivity",
+                )
+
         object.__setattr__(self, "zero_power_temperature_c", zero_power_temperature)
         object.__setattr__(self, "observed_temperatures_c", observed_temperatures)
         object.__setattr__(self, "fitted_temperatures_c", fitted_temperatures)
+        object.__setattr__(
+            self, "zero_power_temperature_sensitivity_celsius_per_ohm", zero_sensitivity
+        )
+        object.__setattr__(
+            self,
+            "fitted_temperature_sensitivities_celsius_per_ohm",
+            tuple(by_temperature[t] for t in fitted_temperatures),
+        )
 
     @property
     def observed_temperature_rises_c(self) -> tuple[float, ...]:
@@ -1211,10 +1239,8 @@ class ZeroPowerResistanceFitTemperatureUncertaintyResult:
             )
 
         covariance = self.fit_uncertainty.parameter_covariance_matrix
-        zero_sensitivity = _temperature_sensitivity_celsius_per_ohm(
-            self.temperature_result.model,
-            self.temperature_result.zero_power_temperature_c,
-            name="Zero-power fit temperature sensitivity",
+        zero_sensitivity = (
+            self.temperature_result.zero_power_temperature_sensitivity_celsius_per_ohm
         )
         zero_vector = (zero_sensitivity, 0.0)
         zero_variance = _two_parameter_covariance_variance(
@@ -1228,16 +1254,11 @@ class ZeroPowerResistanceFitTemperatureUncertaintyResult:
         fitted_variances: list[float] = []
         rise_variances: list[float] = []
 
-        for observation, temperature in zip(
+        for observation, local_sensitivity in zip(
             self.temperature_result.fit_result.evidence.observations,
-            self.temperature_result.fitted_temperatures_c,
+            self.temperature_result.fitted_temperature_sensitivities_celsius_per_ohm,
             strict=True,
         ):
-            local_sensitivity = _temperature_sensitivity_celsius_per_ohm(
-                self.temperature_result.model,
-                temperature,
-                name="Fitted self-heating temperature sensitivity",
-            )
             fitted_vector = (
                 local_sensitivity,
                 observation.current_squared_a2 * local_sensitivity,
@@ -1340,6 +1361,9 @@ class SelfHeatingCoefficientResult:
     current_squared_levels_a2: tuple[float, ...] = field(init=False)
     fitted_temperature_rises_c: tuple[float, ...] = field(init=False)
     fitted_dissipated_powers_w: tuple[float, ...] = field(init=False)
+    _level_sensitivities_celsius_per_ohm: tuple[float, ...] = field(
+        init=False, repr=False, compare=False
+    )
     coefficient_fit_residuals_c: tuple[float, ...] = field(init=False)
     self_heating_coefficient_c_per_w: float = field(init=False)
     dissipation_constant_w_per_c: float = field(init=False)
@@ -1373,16 +1397,17 @@ class SelfHeatingCoefficientResult:
                 "Self-heating coefficient requires a positive resistance slope"
             )
 
-        level_data: dict[float, tuple[float, float]] = {}
-        for observation, rise, power in zip(
+        level_data: dict[float, tuple[float, float, float]] = {}
+        for observation, rise, power, sensitivity in zip(
             fit_result.evidence.observations,
             self.temperature_result.fitted_temperature_rises_c,
             self.temperature_result.fitted_dissipated_powers_w,
+            self.temperature_result.fitted_temperature_sensitivities_celsius_per_ohm,
             strict=True,
         ):
             level_data.setdefault(
                 observation.current_squared_a2,
-                (rise, power),
+                (rise, power, sensitivity),
             )
 
         levels = tuple(sorted(level_data))
@@ -1417,6 +1442,11 @@ class SelfHeatingCoefficientResult:
         object.__setattr__(self, "current_squared_levels_a2", levels)
         object.__setattr__(self, "fitted_temperature_rises_c", rises)
         object.__setattr__(self, "fitted_dissipated_powers_w", powers)
+        object.__setattr__(
+            self,
+            "_level_sensitivities_celsius_per_ohm",
+            tuple(level_data[level][2] for level in levels),
+        )
         object.__setattr__(self, "coefficient_fit_residuals_c", residuals)
         object.__setattr__(self, "self_heating_coefficient_c_per_w", coefficient)
         object.__setattr__(
@@ -1782,7 +1812,8 @@ class TwoCurrentSelfHeatingTemperatureResult:
     All three resistance values are converted through the same explicitly supplied
     RTD model. The temperature-rise properties therefore compare each observed
     current point with the extrapolated zero-power temperature without changing
-    the underlying RTD model or the retained resistance-domain evidence.
+    the underlying RTD model or the retained resistance-domain evidence. The
+    result retains local ``dT/dR`` at all three temperatures for later propagation.
     """
 
     zero_power_result: TwoCurrentZeroPowerResult
@@ -1790,6 +1821,9 @@ class TwoCurrentSelfHeatingTemperatureResult:
     zero_power_temperature_c: float = field(init=False)
     low_current_temperature_c: float = field(init=False)
     high_current_temperature_c: float = field(init=False)
+    zero_power_temperature_sensitivity_celsius_per_ohm: float = field(init=False)
+    low_current_temperature_sensitivity_celsius_per_ohm: float = field(init=False)
+    high_current_temperature_sensitivity_celsius_per_ohm: float = field(init=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.zero_power_result, TwoCurrentZeroPowerResult):
@@ -1811,12 +1845,38 @@ class TwoCurrentSelfHeatingTemperatureResult:
             evidence.high_current_observation.resistance_ohms,
             name="High-current temperature",
         )
+        zero_sensitivity = _temperature_sensitivity_celsius_per_ohm(
+            self.model,
+            zero_power_temperature,
+            name="Zero-power temperature sensitivity",
+        )
+        low_sensitivity = _temperature_sensitivity_celsius_per_ohm(
+            self.model,
+            low_current_temperature,
+            name="Low-current temperature sensitivity",
+        )
+        high_sensitivity = _temperature_sensitivity_celsius_per_ohm(
+            self.model,
+            high_current_temperature,
+            name="High-current temperature sensitivity",
+        )
         object.__setattr__(self, "zero_power_temperature_c", zero_power_temperature)
         object.__setattr__(self, "low_current_temperature_c", low_current_temperature)
         object.__setattr__(
             self,
             "high_current_temperature_c",
             high_current_temperature,
+        )
+        object.__setattr__(
+            self, "zero_power_temperature_sensitivity_celsius_per_ohm", zero_sensitivity
+        )
+        object.__setattr__(
+            self, "low_current_temperature_sensitivity_celsius_per_ohm", low_sensitivity
+        )
+        object.__setattr__(
+            self,
+            "high_current_temperature_sensitivity_celsius_per_ohm",
+            high_sensitivity,
         )
 
     @property
@@ -1895,21 +1955,14 @@ class TwoCurrentSelfHeatingTemperatureUncertaintyResult:
         zero_resistance_sensitivities = (
             self.zero_power_uncertainty.zero_power_resistance_input_sensitivity_vector
         )
-        model = self.temperature_result.model
-        zero_temperature_sensitivity = _temperature_sensitivity_celsius_per_ohm(
-            model,
-            self.temperature_result.zero_power_temperature_c,
-            name="Zero-power temperature sensitivity",
+        zero_temperature_sensitivity = (
+            self.temperature_result.zero_power_temperature_sensitivity_celsius_per_ohm
         )
-        low_temperature_sensitivity = _temperature_sensitivity_celsius_per_ohm(
-            model,
-            self.temperature_result.low_current_temperature_c,
-            name="Low-current temperature sensitivity",
+        low_temperature_sensitivity = (
+            self.temperature_result.low_current_temperature_sensitivity_celsius_per_ohm
         )
-        high_temperature_sensitivity = _temperature_sensitivity_celsius_per_ohm(
-            model,
-            self.temperature_result.high_current_temperature_c,
-            name="High-current temperature sensitivity",
+        high_temperature_sensitivity = (
+            self.temperature_result.high_current_temperature_sensitivity_celsius_per_ohm
         )
 
         zero_temperature_vector = (
@@ -2096,7 +2149,8 @@ def propagate_self_heating_coefficient_uncertainty(
     """Propagate retained fit covariance into coefficient and dissipation constant.
 
     The full fitted intercept/slope covariance is propagated through the
-    through-origin coefficient calculation. The coefficient result currently
+    through-origin coefficient calculation using the retained fitted powers,
+    temperature rises and local sensitivities. The coefficient result currently
     requires a fixed-current OLS, resistance-weighted, or GLS fit, so covariance may
     come from residual-scatter ordinary least squares, supplied absolute independent
     resistance uncertainties, or a supplied cross-observation resistance covariance
@@ -2133,13 +2187,15 @@ def evaluate_two_current_temperatures(
     model-based differences between each observed operating point and the inferred
     zero-current state under the same experimental assumptions as ``result``.
 
-    Model conversion exceptions propagate unchanged. This function does not add
-    uncertainty, prove thermal stability, or infer ambient temperature independently
-    of the two-current extrapolation.
+    Keep the model stable during evaluation. The result stores local ``dT/dR``
+    at all three temperatures and retains the model for inspection. Model
+    conversion and sensitivity exceptions propagate unchanged. This function
+    does not add uncertainty, prove thermal stability, or infer ambient
+    temperature independently of the two-current extrapolation.
 
     Raises:
         TypeError: If ``result`` is not a :class:`TwoCurrentZeroPowerResult`.
-        ValueError: If a model conversion returns a non-finite temperature.
+        ValueError: If a temperature or local sensitivity is non-finite.
     """
     if not isinstance(result, TwoCurrentZeroPowerResult):
         raise TypeError("result must be a TwoCurrentZeroPowerResult")
@@ -2204,8 +2260,8 @@ def propagate_two_current_temperature_uncertainty(
 ) -> TwoCurrentSelfHeatingTemperatureUncertaintyResult:
     """Propagate two-current input uncertainties into temperatures.
 
-    The calculation uses first-order local RTD sensitivities from the exact model
-    retained by ``result``. Zero-power temperature, observed temperatures, and
+    The calculation uses the local RTD sensitivities stored in ``result`` without
+    calling the model again. Zero-power temperature, observed temperatures, and
     observed-minus-zero-power temperature rises are all propagated directly from
     the original four inputs. This preserves the dependence created because the
     zero-power estimate is calculated from the same resistance observations.
@@ -2300,11 +2356,13 @@ def evaluate_zero_power_fit_temperatures(
     fit or claiming that a setup-independent dissipation constant has been
     established.
 
-    Model conversion exceptions and range failures propagate unchanged.
+    Keep the model stable during evaluation. The result stores local ``dT/dR``
+    at zero power and at the fitted temperatures and retains the model for
+    inspection. Model conversion and sensitivity exceptions propagate unchanged.
 
     Raises:
         TypeError: If ``result`` is not a :class:`ZeroPowerResistanceFitResult`.
-        ValueError: If a model conversion returns a non-finite temperature.
+        ValueError: If a temperature or local sensitivity is non-finite.
     """
     if not isinstance(result, ZeroPowerResistanceFitResult):
         raise TypeError("result must be a ZeroPowerResistanceFitResult")
@@ -2327,12 +2385,13 @@ def propagate_zero_power_fit_temperature_uncertainty(
     shared fitted intercept is not treated as independent.
 
     This remains first-order/local because RTD resistance-to-temperature conversion
-    is generally nonlinear. The RTD model itself is treated as fixed.
+    is generally nonlinear. The calculation uses the stored local sensitivities
+    without calling the model again.
 
     Raises:
         TypeError: If ``result`` is not a
             :class:`ZeroPowerResistanceFitTemperatureResult`.
-        ValueError: If model sensitivities or propagated variances are non-finite.
+        ValueError: If propagated sensitivities or variances are non-finite.
     """
     if not isinstance(result, ZeroPowerResistanceFitTemperatureResult):
         raise TypeError("result must be a ZeroPowerResistanceFitTemperatureResult")
@@ -2503,17 +2562,9 @@ def _through_origin_self_heating_coefficient(
 def _self_heating_coefficient_parameter_sensitivities(
     result: SelfHeatingCoefficientResult,
 ) -> tuple[float, float]:
-    temperature_result = result.temperature_result
-    zero_temperature = temperature_result.zero_power_temperature_c
-    zero_sensitivity = _temperature_sensitivity_celsius_per_ohm(
-        temperature_result.model,
-        zero_temperature,
-        name="Self-heating coefficient zero-power temperature sensitivity",
+    zero_sensitivity = (
+        result.temperature_result.zero_power_temperature_sensitivity_celsius_per_ohm
     )
-
-    fit_result = temperature_result.fit_result
-    r0 = fit_result.zero_power_resistance_ohms
-    slope = fit_result.resistance_slope_ohms_per_a2
     power_scale = max(result.fitted_dissipated_powers_w)
     rise_scale = max(result.fitted_temperature_rises_c)
 
@@ -2522,20 +2573,13 @@ def _self_heating_coefficient_parameter_sensitivities(
     scaled_power_vectors: list[tuple[float, float]] = []
     scaled_rise_vectors: list[tuple[float, float]] = []
 
-    for current_squared in result.current_squared_levels_a2:
-        fitted_resistance = r0 + slope * current_squared
-        fitted_temperature = _converted_temperature_c(
-            temperature_result.model,
-            fitted_resistance,
-            name="Self-heating coefficient fitted temperature",
-        )
-        fitted_sensitivity = _temperature_sensitivity_celsius_per_ohm(
-            temperature_result.model,
-            fitted_temperature,
-            name="Self-heating coefficient fitted temperature sensitivity",
-        )
-        power = current_squared * fitted_resistance
-        rise = fitted_temperature - zero_temperature
+    for current_squared, power, rise, fitted_sensitivity in zip(
+        result.current_squared_levels_a2,
+        result.fitted_dissipated_powers_w,
+        result.fitted_temperature_rises_c,
+        result._level_sensitivities_celsius_per_ohm,
+        strict=True,
+    ):
         scaled_powers.append(power / power_scale)
         scaled_rises.append(rise / rise_scale)
         scaled_power_vectors.append(

@@ -449,7 +449,12 @@ evaluate_zero_power_fit_temperatures(
 
 Applies one explicitly supplied RTD model to the fitted zero-power resistance,
 every observed resistance, and every fitted resistance at the sampled current
-coordinates. Model conversion and range failures propagate unchanged.
+coordinates.
+
+**Changed in 0.9.0** — Evaluation also stores the local `dT/dR` at zero power
+and at each fitted temperature. Keep the model stable until evaluation finishes.
+Model conversion and sensitivity exceptions propagate unchanged. A non-finite
+sensitivity raises `ValueError` even if you only request temperatures.
 
 ## `ZeroPowerResistanceFitTemperatureResult`
 
@@ -463,6 +468,8 @@ model: RTDModel
 zero_power_temperature_c: float
 observed_temperatures_c: tuple[float, ...]
 fitted_temperatures_c: tuple[float, ...]
+zero_power_temperature_sensitivity_celsius_per_ohm: float
+fitted_temperature_sensitivities_celsius_per_ohm: tuple[float, ...]
 observed_temperature_rises_c: tuple[float, ...]
 fitted_temperature_rises_c: tuple[float, ...]
 temperature_residuals_c: tuple[float, ...]
@@ -470,7 +477,11 @@ observed_dissipated_powers_w: tuple[float, ...]
 fitted_dissipated_powers_w: tuple[float, ...]
 ```
 
-Caller observation order is preserved. Observed powers use ``I²R_observed``; fitted
+The fitted sensitivities follow the same caller observation order as the fitted
+temperatures, including repetitions. `model` is the original object for
+inspection. Propagation uses the stored values even if that object later changes.
+
+Observed powers use ``I²R_observed``; fitted
 powers use the fitted resistance at the same sampled current coordinate. These
 temperature-rise/power pairs remain experimental evidence and are not automatically
 reported as a transferable self-heating coefficient or dissipation constant.
@@ -486,7 +497,7 @@ propagate_zero_power_fit_temperature_uncertainty(
 ```
 
 Propagates the full retained covariance of the fitted zero-power resistance and
-``dR/d(I²)`` slope through the supplied RTD model. The covariance may come from
+``dR/d(I²)`` slope using the stored local sensitivities. The covariance may come from
 residual-scatter OLS, supplied absolute resistance uncertainties in the weighted
 fit, a supplied cross-observation resistance covariance matrix in GLS, or a York
 errors-in-variables coordinate-uncertainty model. The result reports
@@ -612,8 +623,9 @@ propagate_self_heating_coefficient_uncertainty(
 
 Propagates the full retained covariance of the fitted zero-power resistance and
 ``dR/d(I²)`` slope through the context-bound coefficient calculation. That
-covariance may come from residual-scatter OLS or supplied absolute resistance
-standard uncertainties in an inverse-variance weighted fit. The
+covariance may come from residual-scatter OLS, inverse-variance weighted least
+squares or GLS. Each distinct current level uses its retained fitted power,
+temperature rise and matching local sensitivity without another model call. The
 through-origin coefficient depends on both fitted temperature rise and fitted power,
 so both dependencies are included in the parameter sensitivities before the 2x2
 covariance matrix is applied. The dissipation-constant uncertainty is propagated
@@ -662,8 +674,12 @@ evaluate_two_current_temperatures(
 ```
 
 The supplied model converts the extrapolated zero-power resistance and both
-observed resistances to Celsius. Model conversion errors and range failures
-propagate unchanged.
+observed resistances to Celsius.
+
+**Changed in 0.9.0** — Evaluation also stores the local `dT/dR` at all three
+temperatures. Keep the model stable until evaluation finishes. Model conversion
+and sensitivity exceptions propagate unchanged. A non-finite sensitivity raises
+`ValueError` even if you only request temperatures.
 
 ## `TwoCurrentSelfHeatingTemperatureResult`
 
@@ -677,15 +693,19 @@ model: RTDModel
 zero_power_temperature_c: float
 low_current_temperature_c: float
 high_current_temperature_c: float
+zero_power_temperature_sensitivity_celsius_per_ohm: float
+low_current_temperature_sensitivity_celsius_per_ohm: float
+high_current_temperature_sensitivity_celsius_per_ohm: float
 low_current_temperature_rise_c: float
 high_current_temperature_rise_c: float
 ```
 
 The exact model object supplied to `evaluate_two_current_temperatures(...)` is
-retained as `model` so the model used for the temperature interpretation remains
-inspectable with the result. The temperature rises are each observed temperature
-minus the extrapolated zero-power temperature. They do not independently establish
-ambient temperature or prove that the experiment was thermally stable.
+retained as `model` for inspection. Later changes to that object leave the
+stored temperatures and sensitivities unchanged. Each temperature rise is the
+observed temperature minus the extrapolated zero-power temperature. The rises do
+not independently establish ambient temperature or prove that the experiment
+was thermally stable.
 
 ## `TwoCurrentInputStandardUncertainties`
 
@@ -820,8 +840,8 @@ propagate_two_current_temperature_uncertainty(
 ) -> TwoCurrentSelfHeatingTemperatureUncertaintyResult
 ```
 
-Uses the local `dT/dR` sensitivity supplied by the exact RTD model retained in the
-temperature result. It reports standard uncertainty for:
+Uses the three local `dT/dR` values stored in the temperature result without
+calling the model again. It reports standard uncertainty for:
 
 - zero-power temperature;
 - low- and high-current observed temperatures; and

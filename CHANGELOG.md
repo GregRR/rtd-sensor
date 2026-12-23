@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+* Self-heating temperature results now store the local sensitivities used for temperature, coefficient and dissipation-constant uncertainty. Later changes to a supplied model cannot change propagation from an existing result. Invalid sensitivities now fail during temperature evaluation, even if uncertainty is never requested.
 * `IEC60751RTDModel` now returns exact declared temperatures for endpoint resistances and keeps valid inverse results within the declared range. This prevents spurious uncertainty propagation failures. Construction rejects limits whose resistances are indistinguishable after rounding.
 * `model_to_portable_definition()` now raises `TypeError` for model subclasses. Earlier exports could silently lose custom conversions and sensitivities. The version-1 schema and loader are unchanged.
 * `read_temperature_celsius()` now reads a reader's optional `rtd_type` once per call across Python 3.11–3.14. Dynamic declarations select the correct model, and a failing identity property stops acquisition before a reading is consumed.

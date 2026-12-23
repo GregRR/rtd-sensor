@@ -1109,8 +1109,26 @@ The temperature-composition step applies one explicitly supplied RTD model to
 the zero-power resistance and both retained observed resistances. It reports the
 corresponding zero-power temperature and each observed temperature rise relative
 to that inferred zero-current state, and retains the exact supplied model object
-with the temperature result. Model conversion and range errors propagate unchanged,
-and the result does not independently establish ambient temperature.
+with the temperature result. The result does not independently establish ambient
+temperature.
+
+Both self-heating temperature workflows capture the local ``dT/dR`` values needed
+for propagation during temperature evaluation. The two-current result stores
+them at zero power and at both observed temperatures. A model must remain
+stable during evaluation. The retained ``model`` is the original reference for
+inspection and can change afterward. Subsequent calculations use only frozen
+numerical evidence. To apply a revised calibration, evaluate the original
+resistance result again.
+
+This keeps the linearization consistent with the reported temperatures. For
+example, a resistance uncertainty of 0.001 Ω gives a temperature uncertainty of
+0.001 °C at 1 °C/Ω. Reading a revised sensitivity of 0.5 °C/Ω later would halve
+the reported uncertainty while leaving the original temperature unchanged.
+Consequently, even a temperature-only evaluation requires finite sensitivities.
+The result constructors perform this validation after conversion. Model
+exceptions propagate unchanged and non-finite sensitivities raise `ValueError`
+before a result is returned. No model copy or numerical differentiation is
+required.
 
 Two-current measurement uncertainty is propagated from the original four inputs
 (``I_low``, ``R_low``, ``I_high``, ``R_high``) with a first-order local
@@ -1123,8 +1141,7 @@ small enough for the linearization to remain meaningful; current uncertainty lar
 relative to the separation between the two current levels requires more careful
 treatment.
 
-The temperature-side propagation uses the local ``dT/dR`` sensitivity supplied by
-the exact RTD model retained in the temperature result. Temperature-rise
+The temperature-side propagation uses the retained local sensitivities. Temperature-rise
 uncertainties are propagated directly from the original four inputs rather than by
 combining already-derived observed and zero-power temperatures as if they were
 independent; those quantities share resistance observations by construction.
@@ -1240,10 +1257,17 @@ rises separately and reports both measured ``I²R_observed`` power and fitted
 experimental evidence; they are not automatically labeled as a transferable
 self-heating coefficient or dissipation constant.
 
-The retained intercept/slope covariance can be propagated through the same model
-into the fitted zero-power temperature and fitted temperature rises. It may come
-from residual-scatter ordinary least squares, supplied absolute resistance standard
-uncertainties in the weighted fit, a supplied cross-observation resistance covariance
+The fit temperature result stores ``dT/dR`` at zero power and at each fitted
+temperature in caller observation order. Identical fitted temperatures share
+a sensitivity evaluation, including a fitted temperature equal to the zero-power
+temperature. Observed temperatures are reported with their rises and residuals.
+They need no separate sensitivities because this workflow propagates uncertainty
+only to the fitted quantities.
+
+The retained intercept/slope covariance can be propagated through these local
+sensitivities into the fitted zero-power temperature and fitted temperature rises.
+Sources include residual scatter in ordinary least squares, supplied absolute
+resistance standard uncertainties in the weighted fit, a resistance covariance
 matrix in the GLS fit, or the supplied two-coordinate uncertainty model in the York
 errors-in-variables fit. At each
 sampled ``x = I²``, the fitted resistance sensitivity to ``(R0, k)`` is ``(1, x)``.
@@ -1297,9 +1321,13 @@ of freedom are not promoted into this named characterization result.
 
 The scalar coefficient is a deterministic function of the retained fitted
 ``(R0, k)`` parameters and supplied RTD model. Its first-order uncertainty therefore
-propagates the full residual-scatter intercept/slope covariance through both fitted
-temperature rise and fitted power. The reciprocal dissipation-constant uncertainty
-is propagated from the same parameter sensitivities. This uncertainty describes
+propagates the full intercept/slope covariance through both fitted temperature
+rise and fitted power. Each distinct current level retains its first fitted
+rise, power and corresponding local sensitivity together when levels are sorted.
+The derivative uses these same values because reconstructing resistance from the
+intercept and slope can round differently from the retained fit. Neither this
+step nor propagation to the reciprocal dissipation constant calls the model
+again. This uncertainty describes
 only covariance of the retained **finite-range coefficient** under the retained
 fixed-current OLS/WLS/GLS fit model; it
 does not quantify the deterministic difference between that scalar and a zero-power

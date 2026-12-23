@@ -4,6 +4,7 @@
 
 import math
 from dataclasses import FrozenInstanceError
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -768,7 +769,7 @@ def test_self_heating_coefficient_accepts_fixed_current_gls_fit() -> None:
     )
     temperatures = evaluate_zero_power_fit_temperatures(
         fit,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     coefficient = evaluate_self_heating_coefficient(temperatures)
@@ -970,7 +971,7 @@ def test_self_heating_coefficient_rejects_errors_in_variables_fit() -> None:
     )
     temperatures = evaluate_zero_power_fit_temperatures(
         fit,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     with pytest.raises(ValueError, match="does not yet support errors-in-variables"):
@@ -1137,7 +1138,7 @@ def test_zero_power_fit_temperature_evaluation_reports_observed_and_fitted_value
     None
 ):
     fit = _repeated_two_current_fit()
-    model = _LinearTwoOhmPerCelsiusModel()
+    model = _LinearRTDModel()
 
     result = evaluate_zero_power_fit_temperatures(fit, model=model)
 
@@ -1177,7 +1178,7 @@ def test_zero_power_fit_temperature_evaluation_retains_negative_fitted_rises() -
 
     result = evaluate_zero_power_fit_temperatures(
         fit,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     assert fit.resistance_slope_direction == "negative"
@@ -1187,7 +1188,7 @@ def test_zero_power_fit_temperature_evaluation_retains_negative_fitted_rises() -
 def test_zero_power_fit_temperature_uncertainty_preserves_fit_covariance() -> None:
     temperatures = evaluate_zero_power_fit_temperatures(
         _repeated_two_current_fit(),
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     result = propagate_zero_power_fit_temperature_uncertainty(temperatures)
@@ -1243,7 +1244,7 @@ def test_zero_power_fit_temperature_uncertainty_uses_weighted_fit_covariance() -
     )
     temperatures = evaluate_zero_power_fit_temperatures(
         fit,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     result = propagate_zero_power_fit_temperature_uncertainty(temperatures)
@@ -1266,7 +1267,7 @@ def test_zero_power_fit_temperature_uncertainty_is_zero_for_exact_fit() -> None:
     )
     temperatures = evaluate_zero_power_fit_temperatures(
         fit,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     result = propagate_zero_power_fit_temperature_uncertainty(temperatures)
@@ -1286,7 +1287,7 @@ def test_zero_power_fit_temperature_evaluation_rejects_wrong_result_type() -> No
     with pytest.raises(TypeError, match="ZeroPowerResistanceFitResult"):
         evaluate_zero_power_fit_temperatures(
             object(),  # type: ignore[arg-type]
-            model=_LinearTwoOhmPerCelsiusModel(),
+            model=_LinearRTDModel(),
         )
 
 
@@ -1298,7 +1299,7 @@ def test_zero_power_fit_temperature_uncertainty_rejects_wrong_result_type() -> N
 
 
 def test_zero_power_fit_temperature_result_rejects_nonfinite_model_output() -> None:
-    class NonFiniteTemperatureModel(_LinearTwoOhmPerCelsiusModel):
+    class NonFiniteTemperatureModel(_LinearRTDModel):
         def resistance_to_celsius(self, resistance_ohms: float) -> float:
             return math.inf
 
@@ -1312,7 +1313,7 @@ def test_zero_power_fit_temperature_result_rejects_nonfinite_model_output() -> N
 def test_zero_power_fit_temperature_uncertainty_rejects_mismatched_fit() -> None:
     temperatures = evaluate_zero_power_fit_temperatures(
         _repeated_two_current_fit(),
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
     other_fit = fit_zero_power_resistance(
         (
@@ -1329,22 +1330,6 @@ def test_zero_power_fit_temperature_uncertainty_rejects_mismatched_fit() -> None
         )
 
 
-def test_zero_power_fit_temperature_uncertainty_rejects_nonfinite_sensitivity() -> None:
-    class NonFiniteSensitivityModel(_LinearTwoOhmPerCelsiusModel):
-        def temperature_sensitivity_celsius_per_ohm(
-            self, temperature_c: float
-        ) -> float:
-            return math.inf
-
-    temperatures = evaluate_zero_power_fit_temperatures(
-        _repeated_two_current_fit(),
-        model=NonFiniteSensitivityModel(),
-    )
-
-    with pytest.raises(ValueError, match="sensitivity must be finite"):
-        propagate_zero_power_fit_temperature_uncertainty(temperatures)
-
-
 def _context_bound_temperature_fit() -> ZeroPowerResistanceFitTemperatureResult:
     fit = _repeated_two_current_fit(
         context=SelfHeatingExperimentContext(
@@ -1355,7 +1340,7 @@ def _context_bound_temperature_fit() -> ZeroPowerResistanceFitTemperatureResult:
     )
     return evaluate_zero_power_fit_temperatures(
         fit,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
 
@@ -1402,7 +1387,7 @@ def test_self_heating_coefficient_uses_distinct_current_levels_once() -> None:
     )
     temperatures = evaluate_zero_power_fit_temperatures(
         fit_zero_power_resistance(observations, context=context),
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     result = evaluate_self_heating_coefficient(temperatures)
@@ -1415,7 +1400,7 @@ def test_self_heating_coefficient_uses_distinct_current_levels_once() -> None:
 def test_self_heating_coefficient_requires_retained_context() -> None:
     temperatures = evaluate_zero_power_fit_temperatures(
         _repeated_two_current_fit(),
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     with pytest.raises(ValueError, match="experiment context"):
@@ -1434,7 +1419,7 @@ def test_self_heating_coefficient_rejects_nonpositive_slope() -> None:
     )
     temperatures = evaluate_zero_power_fit_temperatures(
         fit,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     with pytest.raises(ValueError, match="positive resistance slope"):
@@ -1497,7 +1482,7 @@ def test_self_heating_coefficient_sensitivity_matches_finite_difference() -> Non
         )
         temperatures = evaluate_zero_power_fit_temperatures(
             fit_zero_power_resistance(observations, context=context),
-            model=_LinearTwoOhmPerCelsiusModel(),
+            model=_LinearRTDModel(),
         )
         return evaluate_self_heating_coefficient(
             temperatures
@@ -1511,7 +1496,7 @@ def test_self_heating_coefficient_sensitivity_matches_finite_difference() -> Non
     )
     temperatures = evaluate_zero_power_fit_temperatures(
         fit_zero_power_resistance(observations, context=context),
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
     coefficient = evaluate_self_heating_coefficient(temperatures)
     uncertainty = propagate_self_heating_coefficient_uncertainty(coefficient)
@@ -1542,7 +1527,7 @@ def test_self_heating_coefficient_uncertainty_is_zero_for_exact_fit() -> None:
             ),
             context=context,
         ),
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
     coefficient = evaluate_self_heating_coefficient(temperatures)
 
@@ -1564,22 +1549,75 @@ def test_self_heating_coefficient_uncertainty_rejects_wrong_result_type() -> Non
         )
 
 
-def test_self_heating_coefficient_uncertainty_rejects_nonfinite_sensitivity() -> None:
-    class NonFiniteSensitivityModel(_LinearTwoOhmPerCelsiusModel):
-        def temperature_sensitivity_celsius_per_ohm(
-            self, temperature_c: float
-        ) -> float:
-            return math.inf
-
-    context = SelfHeatingExperimentContext(setup="dry-block calibrator")
-    temperatures = evaluate_zero_power_fit_temperatures(
-        _repeated_two_current_fit(context=context),
-        model=NonFiniteSensitivityModel(),
+def test_fit_and_coefficient_propagation_reuse_evaluated_model_values() -> None:
+    # Replicates appear out of current order. A nonlinear RTD gives different
+    # derivatives at each level, so sorting them independently would be wrong.
+    context = SelfHeatingExperimentContext(medium="water")
+    fit = fit_zero_power_resistance(
+        tuple(
+            SelfHeatingObservation(i, r)
+            for i, r in (
+                (3, 109.1),
+                (1, 101.0),
+                (3, 108.9),
+                (2, 104.0),
+            )
+        ),
+        context=context,
     )
-    coefficient = evaluate_self_heating_coefficient(temperatures)
+    pt100 = catalog.get_model("pt100")
+    model = Mock(wraps=pt100)
+    temperatures = ZeroPowerResistanceFitTemperatureResult(fit, model)
+    zero = temperatures.zero_power_temperature_c
+    fitted = temperatures.fitted_temperatures_c
+    assert temperatures.model is model
+    assert temperatures.zero_power_temperature_sensitivity_celsius_per_ohm == (
+        pt100.temperature_sensitivity_celsius_per_ohm(zero)
+    )
+    slopes = tuple(pt100.temperature_sensitivity_celsius_per_ohm(t) for t in fitted)
+    assert temperatures.fitted_temperature_sensitivities_celsius_per_ohm == slopes
+    assert model.temperature_sensitivity_celsius_per_ohm.call_args_list == [
+        call(t) for t in dict.fromkeys((zero, *fitted))
+    ]
 
-    with pytest.raises(ValueError, match="sensitivity must be finite"):
-        propagate_self_heating_coefficient_uncertainty(coefficient)
+    # Make the original model unavailable before even the first propagation.
+    model.reset_mock()
+    model.resistance_to_celsius.side_effect = AssertionError("repeated conversion")
+    model.temperature_sensitivity_celsius_per_ohm.side_effect = AssertionError(
+        "repeated sensitivity"
+    )
+    uncertainty = propagate_zero_power_fit_temperature_uncertainty(temperatures)
+    for x, slope, vector in zip(
+        (9, 1, 9, 4),
+        slopes,
+        uncertainty.fitted_temperature_parameter_sensitivity_vectors,
+        strict=True,
+    ):
+        assert vector == (slope, x * slope)
+    coefficient = evaluate_self_heating_coefficient(temperatures)
+    assert coefficient.current_squared_levels_a2 == (1, 4, 9)
+    propagated = propagate_self_heating_coefficient_uncertainty(coefficient)
+    assert propagated.self_heating_coefficient_standard_uncertainty_c_per_w > 0
+    assert propagated.dissipation_constant_standard_uncertainty_w_per_c > 0
+    assert model.method_calls == []
+
+    # Reordering the observations must preserve the pairing at distinct levels.
+    ordered_fit = fit_zero_power_resistance(
+        sorted(fit.evidence.observations, key=lambda obs: obs.current_squared_a2),
+        context=context,
+    )
+    ordered = evaluate_zero_power_fit_temperatures(ordered_fit, model=pt100)
+    reference = propagate_self_heating_coefficient_uncertainty(
+        evaluate_self_heating_coefficient(ordered)
+    )
+    assert (
+        propagated.self_heating_coefficient_parameter_sensitivity_vector
+        == pytest.approx(
+            reference.self_heating_coefficient_parameter_sensitivity_vector,
+            rel=1e-12,
+            abs=0,
+        )
+    )
 
 
 def test_self_heating_coefficient_pt100_sensitivity_matches_finite_difference() -> None:
@@ -1631,7 +1669,7 @@ def test_self_heating_coefficient_pt100_sensitivity_matches_finite_difference() 
 
 def test_self_heating_coefficient_reports_finite_range_dependence() -> None:
     context = SelfHeatingExperimentContext(medium="stirred water")
-    model = _LinearTwoOhmPerCelsiusModel()
+    model = _LinearRTDModel()
 
     def coefficient_for(currents: tuple[float, ...]) -> SelfHeatingCoefficientResult:
         observations = tuple(
@@ -1894,18 +1932,21 @@ def test_zero_power_fit_evidence_rejects_inconsistent_residuals() -> None:
         )
 
 
-class _LinearTwoOhmPerCelsiusModel:
+class _LinearRTDModel:
+    def __init__(self, slope: float = 2.0) -> None:
+        self.slope = slope
+
     def resistance_to_celsius(self, resistance_ohms: float) -> float:
-        return (resistance_ohms - 100.0) / 2.0
+        return (resistance_ohms - 100.0) / self.slope
 
     def celsius_to_resistance(self, temperature_c: float) -> float:
-        return 100.0 + 2.0 * temperature_c
+        return 100.0 + self.slope * temperature_c
 
     def resistance_sensitivity_ohms_per_celsius(self, temperature_c: float) -> float:
-        return 2.0
+        return self.slope
 
     def temperature_sensitivity_celsius_per_ohm(self, temperature_c: float) -> float:
-        return 0.5
+        return 1.0 / self.slope
 
 
 def _sqrt2_uncertainty_case() -> tuple[
@@ -2164,7 +2205,7 @@ def test_correlated_resistance_error_cancels_from_temperature_rises() -> None:
     zero_power, inputs = _sqrt2_uncertainty_case()
     temperatures = evaluate_two_current_temperatures(
         zero_power,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
     correlations = TwoCurrentInputCorrelationMatrix(
         correlation_matrix=(
@@ -2267,7 +2308,7 @@ def test_temperature_uncertainty_propagates_shared_inputs_directly() -> None:
     zero_power, inputs = _sqrt2_uncertainty_case()
     temperatures = evaluate_two_current_temperatures(
         zero_power,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     result = propagate_two_current_temperature_uncertainty(
@@ -2303,7 +2344,7 @@ def test_temperature_rise_uncertainty_is_not_naive_rss_of_derived_temperatures()
     zero_power, inputs = _sqrt2_uncertainty_case()
     temperatures = evaluate_two_current_temperatures(
         zero_power,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     result = propagate_two_current_temperature_uncertainty(
@@ -2334,7 +2375,7 @@ def test_two_current_uncertainty_allows_zero_standard_uncertainties() -> None:
     )
     temperatures = evaluate_two_current_temperatures(
         zero_power,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     resistance_result = propagate_two_current_zero_power_uncertainty(
@@ -2420,7 +2461,7 @@ def test_two_current_temperature_result_derives_temperatures_from_retained_state
         SelfHeatingObservation(0.001, 100.01),
         SelfHeatingObservation(0.002, 100.04),
     )
-    model = _LinearTwoOhmPerCelsiusModel()
+    model = _LinearRTDModel()
 
     direct = TwoCurrentSelfHeatingTemperatureResult(
         zero_power_result=zero_power,
@@ -2451,7 +2492,7 @@ def test_two_current_temperature_uncertainty_rejects_mismatched_zero_power_resul
     )
     temperatures = TwoCurrentSelfHeatingTemperatureResult(
         zero_power_result=first_zero_power,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
     mismatched = TwoCurrentZeroPowerUncertaintyResult(
         zero_power_result=second_zero_power,
@@ -2469,7 +2510,7 @@ def test_two_current_uncertainty_rejects_wrong_argument_types() -> None:
     zero_power, inputs = _sqrt2_uncertainty_case()
     temperatures = evaluate_two_current_temperatures(
         zero_power,
-        model=_LinearTwoOhmPerCelsiusModel(),
+        model=_LinearRTDModel(),
     )
 
     with pytest.raises(TypeError, match="TwoCurrentZeroPowerResult"):
@@ -2500,44 +2541,135 @@ def test_two_current_uncertainty_rejects_wrong_argument_types() -> None:
         )
 
 
-def test_temperature_uncertainty_propagates_model_sensitivity_error() -> None:
-    class FailingSensitivityModel(_LinearTwoOhmPerCelsiusModel):
-        def temperature_sensitivity_celsius_per_ohm(
-            self, temperature_c: float
-        ) -> float:
-            raise RuntimeError("sensitivity failed")
+@pytest.mark.parametrize("two_current", [True, False])
+def test_temperature_evaluation_propagates_original_sensitivity_error(
+    two_current: bool,
+) -> None:
+    failure = RuntimeError("sensitivity failed")
+    model = Mock(wraps=_LinearRTDModel())
+    model.temperature_sensitivity_celsius_per_ohm.side_effect = [0.5, failure]
+    with pytest.raises(RuntimeError) as caught:
+        if two_current:
+            zero_power, _ = _sqrt2_uncertainty_case()
+            evaluate_two_current_temperatures(zero_power, model=model)
+        else:
+            evaluate_zero_power_fit_temperatures(
+                _repeated_two_current_fit(), model=model
+            )
+    assert caught.value is failure
 
+
+@pytest.mark.parametrize("two_current", [True, False], ids=["two-current", "fit"])
+@pytest.mark.parametrize("point", [0, 1, 2], ids=["zero", "first", "second"])
+@pytest.mark.parametrize(
+    ("invalid", "error", "message"),
+    [
+        (math.inf, ValueError, "sensitivity must be finite"),
+        (-math.inf, ValueError, "sensitivity must be finite"),
+        (math.nan, ValueError, "sensitivity must be finite"),
+        (True, TypeError, "sensitivity must be numeric"),
+    ],
+)
+def test_temperature_evaluation_rejects_invalid_sensitivity(
+    two_current: bool, point: int, invalid: float, error: type[Exception], message: str
+) -> None:
+    model = Mock(wraps=_LinearRTDModel())
+    model.temperature_sensitivity_celsius_per_ohm.side_effect = [0.5] * point + [
+        invalid
+    ]
+    with pytest.raises(error, match=message):
+        if two_current:
+            zero_power, _ = _sqrt2_uncertainty_case()
+            evaluate_two_current_temperatures(zero_power, model=model)
+        else:
+            evaluate_zero_power_fit_temperatures(
+                _repeated_two_current_fit(), model=model
+            )
+
+
+def test_temperature_result_sensitivities_are_frozen() -> None:
+    model = _LinearRTDModel()
+    zero_power, _ = _sqrt2_uncertainty_case()
+    two = TwoCurrentSelfHeatingTemperatureResult(zero_power, model)
+    many = ZeroPowerResistanceFitTemperatureResult(_repeated_two_current_fit(), model)
+    with pytest.raises(FrozenInstanceError):
+        two.low_current_temperature_sensitivity_celsius_per_ohm = 1.0  # type: ignore[misc]
+    with pytest.raises(FrozenInstanceError):
+        many.fitted_temperature_sensitivities_celsius_per_ohm = ()  # type: ignore[misc]
+
+
+def test_flat_fit_reuses_zero_power_sensitivity_for_every_fitted_point() -> None:
+    fit = fit_zero_power_resistance(SelfHeatingObservation(i, 100.0) for i in (1, 2, 3))
+    model = Mock(wraps=_LinearRTDModel())
+    result = evaluate_zero_power_fit_temperatures(fit, model=model)
+    assert result.fitted_temperature_sensitivities_celsius_per_ohm == (0.5, 0.5, 0.5)
+    model.temperature_sensitivity_celsius_per_ohm.assert_called_once_with(0.0)
+
+
+def test_two_current_propagation_reuses_each_local_sensitivity() -> None:
     zero_power, inputs = _sqrt2_uncertainty_case()
-    temperatures = evaluate_two_current_temperatures(
-        zero_power,
-        model=FailingSensitivityModel(),
+    pt100 = catalog.get_model("pt100")
+    model = Mock(wraps=pt100)
+    temperatures = evaluate_two_current_temperatures(zero_power, model=model)
+    points = (
+        temperatures.zero_power_temperature_c,
+        temperatures.low_current_temperature_c,
+        temperatures.high_current_temperature_c,
     )
+    slopes = tuple(pt100.temperature_sensitivity_celsius_per_ohm(t) for t in points)
+    assert (
+        temperatures.zero_power_temperature_sensitivity_celsius_per_ohm,
+        temperatures.low_current_temperature_sensitivity_celsius_per_ohm,
+        temperatures.high_current_temperature_sensitivity_celsius_per_ohm,
+    ) == slopes
+    assert model.temperature_sensitivity_celsius_per_ohm.call_args_list == [
+        call(t) for t in points
+    ]
+    model.reset_mock()
+    result = propagate_two_current_temperature_uncertainty(
+        temperatures, input_standard_uncertainties=inputs
+    )
+    assert result.low_current_temperature_standard_uncertainty_c == pytest.approx(
+        slopes[1] * inputs.low_resistance_standard_uncertainty_ohms, rel=1e-14
+    )
+    assert result.high_current_temperature_standard_uncertainty_c == pytest.approx(
+        slopes[2] * inputs.high_resistance_standard_uncertainty_ohms, rel=1e-14
+    )
+    assert model.method_calls == []
 
-    with pytest.raises(RuntimeError, match="sensitivity failed"):
-        propagate_two_current_temperature_uncertainty(
-            temperatures,
-            input_standard_uncertainties=inputs,
+
+def test_changing_model_after_evaluation_cannot_change_retained_uncertainty() -> None:
+    model = _LinearRTDModel(slope=1.0)
+    zero_power, inputs = _sqrt2_uncertainty_case()
+    fit = _repeated_two_current_fit(
+        context=SelfHeatingExperimentContext(medium="water")
+    )
+    two = evaluate_two_current_temperatures(zero_power, model=model)
+    many = evaluate_zero_power_fit_temperatures(fit, model=model)
+    coefficient = evaluate_self_heating_coefficient(many)
+
+    def propagate_two() -> TwoCurrentSelfHeatingTemperatureUncertaintyResult:
+        return propagate_two_current_temperature_uncertainty(
+            two, input_standard_uncertainties=inputs
         )
 
+    original = propagate_two()
+    fitted = propagate_zero_power_fit_temperature_uncertainty(many)
+    derived = propagate_self_heating_coefficient_uncertainty(coefficient)
+    assert original.low_current_temperature_standard_uncertainty_c == 0.001
+    model.slope = 2.0
+    assert two.model is many.model is model
+    assert propagate_two() == original
+    assert propagate_zero_power_fit_temperature_uncertainty(many) == fitted
+    assert propagate_self_heating_coefficient_uncertainty(coefficient) == derived
+    assert evaluate_self_heating_coefficient(many) == coefficient
 
-def test_temperature_uncertainty_rejects_nonfinite_model_sensitivity() -> None:
-    class NonFiniteSensitivityModel(_LinearTwoOhmPerCelsiusModel):
-        def temperature_sensitivity_celsius_per_ohm(
-            self, temperature_c: float
-        ) -> float:
-            return math.inf
-
-    zero_power, inputs = _sqrt2_uncertainty_case()
-    temperatures = evaluate_two_current_temperatures(
-        zero_power,
-        model=NonFiniteSensitivityModel(),
+    fresh = evaluate_two_current_temperatures(zero_power, model=model)
+    updated = propagate_two_current_temperature_uncertainty(
+        fresh, input_standard_uncertainties=inputs
     )
-
-    with pytest.raises(ValueError, match="sensitivity must be finite"):
-        propagate_two_current_temperature_uncertainty(
-            temperatures,
-            input_standard_uncertainties=inputs,
-        )
+    assert updated.low_current_temperature_standard_uncertainty_c == 0.0005
+    assert fresh.low_current_temperature_c == two.low_current_temperature_c / 2
 
 
 def test_zero_power_extrapolation_assessment_reports_two_current_limitations() -> None:

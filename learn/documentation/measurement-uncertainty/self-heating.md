@@ -312,6 +312,7 @@ fit_temperatures = self_heating.evaluate_zero_power_fit_temperatures(
 )
 
 print(fit_temperatures.zero_power_temperature_c)
+print(fit_temperatures.fitted_temperature_sensitivities_celsius_per_ohm)
 print(fit_temperatures.fitted_temperature_rises_c)
 print(fit_temperatures.observed_dissipated_powers_w)
 print(fit_temperatures.fitted_dissipated_powers_w)
@@ -324,6 +325,11 @@ therefore keeps both views:
 - **observed** temperatures and ``I²R_observed`` powers show the measured data;
 - **fitted** temperatures and ``I²R_fitted`` powers show the retained linear
   resistance-versus-current-squared fit at those same current coordinates.
+
+Evaluation also records the local temperature change per ohm (`dT/dR`) at zero
+power and at each fitted temperature. Each fitted sensitivity stays in observation
+order, including repeated currents. These values are used for both fitted
+temperature uncertainty and self-heating coefficient uncertainty.
 
 The difference between observed and fitted temperatures is also retained as a
 temperature-domain residual. Negative fitted temperature rises remain visible when
@@ -394,9 +400,14 @@ The function converts three resistance values through the **same** model:
 
 The reported self-heating temperature rise at each operating point is the
 difference between that observed temperature and the extrapolated zero-power
-temperature. The result also retains the exact supplied model object so the model
-used for those conversions remains inspectable. The calculation does not modify
-the RTD model, and model range or conversion errors propagate normally.
+temperature. The result retains the model for inspection and records `dT/dR` at
+all three temperatures.
+
+For both workflows, keep the model stable while evaluating temperatures.
+A conversion or sensitivity failure surfaces at this stage, even when you only
+want temperatures. If you later recalibrate a mutable model, propagation still
+uses the original values. To use the new calibration, evaluate the temperatures
+again from the same resistance result.
 
 The zero-power temperature is the RTD-model interpretation of the extrapolated
 zero-current resistance under the experiment's stable-condition assumption. It
@@ -476,8 +487,8 @@ uncertainties should also be small enough for the local linearization to be
 meaningful. A current uncertainty that is large relative to the separation between
 the two current levels needs more careful treatment.
 
-For temperature results, the local `dT/dR` sensitivity comes from the same RTD
-model used for the temperatures. Fitted-model covariance is not added
+The stored `dT/dR` values describe the local slope of the conversion curve.
+Fitted-model covariance is not added
 automatically; it remains a separate contribution because its dependence on the
 measurement inputs cannot be assumed in general.
 
