@@ -947,6 +947,69 @@ effects only when their provenance and dependence assumptions justify that
 combination. JCGM 100:2008 sections 5.1-5.2 and NIST Technical Note 1297 Appendix A
 remain the implementation basis for this first-order covariance propagation.
 
+#### Stable polynomial fit uncertainty
+
+For a polynomial fit, the published coefficient covariance and sensitivity
+vector use powers of `T − reference_temperature_c`. Strong correlations can
+make their quadratic form a small difference between very large terms.
+Rounding the matrix entries alone can erase that difference before summation.
+For example, fit degree seven to `R(T) = 100 + 0.4 T` at `10i/6 °C` for
+`i = 0,…,6` and at 100 °C, with independent `u(R) = 0.01 Ω` throughout.
+The eight-parameter fit interpolates all eight observations. At 100 °C the
+expanded binary64 calculation returned zero even though the prediction
+there has the uncertainty of the observation itself.
+
+Use the same covariance law as above, evaluated through the original
+weighted Householder factor. Let `z` be temperature centered and scaled by
+the midpoint and half-width of the **observed** span, even when the caller
+narrows the fitted range. Write `b = (1, z, …, z^d)ᵀ`. The weighted design
+matrix has rows `sqrt(w_i) b_iᵀ` and thin QR factorization `Q R`. In this
+coordinate system the coefficient covariance is `s² R⁻¹ R⁻ᵀ`. Hence
+
+```text
+Rᵀ y = b
+u_fit(R at T) = ||s y||₂
+u_fit(T at fixed resistance) = |dT/dR| u_fit(R at T)
+```
+
+The last line follows from the implicit derivative above. Evaluate both
+factors at the temperature inferred by the fitted model. This preserves
+all parameter correlations and the original first-order interpretation.
+The project uses a triangular solve and `math.hypot` for the norm. Each
+additional prediction costs quadratic work in the coefficient count and
+does not refit the observations.
+
+For absolute uncertainties, `s = min(u_i)` matches the normalized weights
+`(s/u_i)²`. For unweighted or relative-weight fits, `s²` is the corresponding
+residual sum of squares divided by the positive residual degrees of freedom.
+An exactly zero residual vector can yield a zero estimate in the latter
+case. A nonzero residual vector whose variance scale rounds to zero makes
+covariance unavailable. The same applies if a positive scale yields an
+unrepresentable coefficient variance. Conversion remains available.
+Propagation requires available covariance and fails explicitly if a positive
+prediction variance overflows or rounds to zero.
+
+`PolynomialFitEvidence` privately retains the immutable triangular factor
+and scale when covariance is available. They stay out of the constructor,
+representation, equality comparison and portable model definition. The
+public matrix retains its model-reference basis. Fitting and prospective
+planning share the weighted rows, triangular projection and cancellation
+check for changing the coefficient basis described under calibration
+experiment design below. Predictions use the factor even when the
+coefficient matrix passes that check, since evaluation at a particular
+temperature can cause additional cancellation.
+
+[Regression tests](../tests/test_polynomial_covariance.py) independently
+evaluate `sum_i (L_i(T) u_i)²` with exact rational arithmetic on the binary64
+inputs, where `L_i` are Lagrange interpolation polynomials. This identity
+applies to saturated fits at arbitrary evaluation temperatures. Tests cover
+both observation orders, degree 12 near the QR conditioning limit, strongly
+unequal uncertainties and a narrowed reference interval. The relative
+`5e-7` regression limit with zero absolute tolerance uses the planning
+tests' numerical envelope for difficult systems. It gives no universal
+accuracy guarantee. Replicated straight-line fits separately check the
+residual-scale cases against the variances of independent endpoint means.
+
 #### 0.8.0 self-heating and zero-power extrapolation
 
 Self-heating remains separate from nominal RTD curve conversion. The public

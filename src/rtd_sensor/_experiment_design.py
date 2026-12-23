@@ -18,6 +18,7 @@ from fractions import Fraction
 from types import ModuleType
 from typing import Literal
 
+from . import _polynomial_covariance as _poly
 from . import catalog as _catalog
 from . import models as _public_models
 from . import ni120, ni1000, ni1000_tk5000, pt100, pt500, pt1000
@@ -47,10 +48,7 @@ from .fitting import (
     _householder_qr_upper,
     _IllConditionedSystem,
     _normalized_inverse_variance_weights,
-    _scale_covariance_matrix,
-    _shift_scaled_polynomial_transform,
-    _transform_covariance_matrix,
-    _upper_triangular_information_inverse,
+    _polynomial_coefficient_covariance,
     _validate_degree,
 )
 from .uncertainty import _covariance_quadratic_form
@@ -188,24 +186,6 @@ def _prospective_polynomial_covariance(
     return _covariance_for_runs(runs, degree, reference_temperature_c)
 
 
-# Switch before an expanded calculation risks losing half its significant digits.
-_TRACE_SCREEN_RELATIVE = math.sqrt(sys.float_info.epsilon)
-
-
-def _scaled_qr_projection(
-    upper: tuple[tuple[float, ...], ...],
-    uncertainty: float,
-    rhs: Sequence[float],
-    first: int,
-) -> list[float]:
-    """Solve R.T y = rhs, skipping known leading zeros, then return u_min y."""
-    y = [0.0] * len(upper)
-    for j in range(first, len(upper)):
-        projection = math.fsum(upper[k][j] * y[k] for k in range(first, j))
-        y[j] = (rhs[j] - projection) / upper[j][j]
-    return [uncertainty * value for value in y]
-
-
 def _covariance_for_runs(
     runs: tuple[CalibrationRun, ...], degree: int, reference_temperature_c: float
 ) -> ProspectivePolynomialCovariance:
@@ -236,81 +216,24 @@ def _covariance_for_runs(
     matrix: list[list[float]] = []
     for run, weight in zip(runs, effective_weights, strict=True):
         scaled_temperature = (run.temperature_c - scaled_center_c) / scaled_half_range_c
-        row = [1.0]
-        for _ in range(degree):
-            row.append(row[-1] * scaled_temperature)
-        row_scale = math.sqrt(weight)
-        matrix.append([value * row_scale for value in row])
+        matrix.append(_poly.weighted_row(scaled_temperature, degree, math.sqrt(weight)))
 
     try:
         upper, condition_number, transformed_rhs = _householder_qr_upper(matrix)
         assert transformed_rhs is None
-        scaled_information_inverse = _upper_triangular_information_inverse(upper)
-        scaled_covariance = _scale_covariance_matrix(
-            scaled_information_inverse,
+        covariance_matrix, scale_bounds = _polynomial_coefficient_covariance(
+            _poly.PolynomialQR(upper, minimum_uncertainty),
             covariance_scale,
-        )
-        transform = _shift_scaled_polynomial_transform(
-            degree + 1,
             scaled_center_c=scaled_center_c,
             scaled_half_range_c=scaled_half_range_c,
             reference_temperature_c=reference_temperature_c,
         )
-        transformed_covariance = _transform_covariance_matrix(
-            scaled_covariance,
-            transform,
-        )
-        scale_bounds = _coefficient_scale_bounds(scaled_covariance, transform)
-        # The trace can look well resolved after cancellation has already
-        # damaged the individual coefficient variances. In that case form
-        # C_theta as the Gram matrix of the rows of u_min A R^-1.
-        roundoff_scale = 8 * (degree + 1) ** 2 * sys.float_info.epsilon
-        if any(
-            transformed_covariance[i][i] <= 0.0
-            or roundoff_scale * bound * bound
-            > _TRACE_SCREEN_RELATIVE * transformed_covariance[i][i]
-            for i, bound in enumerate(scale_bounds)
-        ):
-            rows = [
-                _scaled_qr_projection(upper, minimum_uncertainty, row, i)
-                for i, row in enumerate(transform)
-            ]
-            transformed_covariance = tuple(
-                tuple(
-                    math.fsum(a * b for a, b in zip(left, right, strict=True))
-                    for right in rows
-                )
-                for left in rows
-            )
     except RTDFitError as error:
         raise _InadmissibleDesign(error) from error
     except (OverflowError, ValueError) as error:
         raise RTDExperimentDesignError(
             "Prospective polynomial covariance is not finitely representable"
         ) from error
-
-    covariance_matrix = tuple(
-        tuple(
-            0.5 * transformed_covariance[row][column]
-            + 0.5 * transformed_covariance[column][row]
-            for column in range(len(transformed_covariance))
-        )
-        for row in range(len(transformed_covariance))
-    )
-    # A full-rank design with positive absolute uncertainties has strictly
-    # positive parameter variances. A zero diagonal can hide underflow before
-    # the trace audit and make an unusable design look perfectly precise.
-    if (
-        not all(math.isfinite(value) for value in scale_bounds)
-        or not all(math.isfinite(value) for row in covariance_matrix for value in row)
-        or not all(
-            covariance_matrix[index][index] > 0.0
-            for index in range(len(covariance_matrix))
-        )
-    ):
-        raise RTDExperimentDesignError(
-            "Prospective polynomial covariance is not finitely representable"
-        )
 
     return ProspectivePolynomialCovariance(
         covariance_matrix=covariance_matrix,
@@ -325,18 +248,6 @@ def _covariance_for_runs(
         scaled_qr_upper=upper,
         minimum_standard_uncertainty_ohms=minimum_uncertainty,
         coefficient_scale_bounds=scale_bounds,
-    )
-
-
-def _coefficient_scale_bounds(
-    scaled_covariance: tuple[tuple[float, ...], ...],
-    transform: tuple[tuple[float, ...], ...],
-) -> tuple[float, ...]:
-    """Bound coefficient scales before signed re-centering terms cancel."""
-    deviations = tuple(math.sqrt(row[i]) for i, row in enumerate(scaled_covariance))
-    return tuple(
-        math.fsum(abs(value) * deviations[j] for j, value in enumerate(row))
-        for row in transform
     )
 
 
@@ -1821,6 +1732,8 @@ def _factorized_objectives(
             "Cancellation requires complete QR and moment factors"
         )
 
+    qr = _poly.PolynomialQR(upper, uncertainty)
+
     def squared_norm(factor: tuple[tuple[float, ...], ...]) -> float:
         terms: list[float] = []
         for i, row in enumerate(factor):
@@ -1828,12 +1741,12 @@ def _factorized_objectives(
             rhs = [0.0] * size
             for j in range(i, size):
                 rhs[j] = math.fsum(row[k] * transform[k][j] for k in range(i, j + 1))
-            projected = _scaled_qr_projection(upper, uncertainty, rhs, i)
+            projected = qr.project(rhs, i)
             terms.extend(value * value for value in projected)
         return math.fsum(terms)
 
     try:
-        transform = _shift_scaled_polynomial_transform(
+        transform = _poly.shift_transform(
             size,
             scaled_center_c=covariance.scaled_temperature_center_c,
             scaled_half_range_c=covariance.scaled_temperature_half_range_c,
@@ -1929,7 +1842,7 @@ def _sensitivity_weighted_trace_objective(
     if (
         objective < sys.float_info.min
         or max(roundoff_allowance, transformation_screen) + moment_error_contribution
-        > _TRACE_SCREEN_RELATIVE * objective
+        > _poly.CANCELLATION_SCREEN * objective
     ):
         objective, audit_objective = _factorized_objectives(covariance, moment)
         trace_method, audit_method = "qr_kronrod_squared_norm", "qr_gauss_squared_norm"

@@ -29,6 +29,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
+from . import _polynomial_covariance as _poly
 from ._protocols import RTDUncertaintyModel
 from ._validation import as_float as _as_float
 from .fitting import (
@@ -360,6 +361,11 @@ def propagate_fit_covariance_to_resistance(
     ``IEC60751R0FitResult``, and ``PolynomialFitResult``. The fit must contain
     available parameter covariance.
 
+    Polynomial fits use the retained weighted QR factor to evaluate this
+    expression. The returned sensitivity vector and covariance matrix remain
+    in the model's resistance power basis. Multiplying their rounded entries
+    directly can lose precision for strongly correlated coefficients.
+
     This is fitted-model uncertainty only. It does not include uncertainty in a
     subsequently measured resistance, calibration reference-temperature
     uncertainty, sensor drift, tolerance, self-heating, or other effects.
@@ -447,20 +453,25 @@ def propagate_fit_covariance_to_resistance(
             name="Fitted resistance",
         )
         x = temperature - fit_result.model.reference_temperature_c
-        sensitivity_values = [1.0]
-        for _ in range(len(fit_result.model.coefficients)):
-            sensitivity_values.append(sensitivity_values[-1] * x)
-        sensitivities = tuple(sensitivity_values)
+        sensitivities = tuple(_poly.power_basis(x, fit_result.evidence.degree))
+        if not all(math.isfinite(value) for value in sensitivities):
+            raise ValueError("Polynomial parameter sensitivities must remain finite")
 
-    variance = _covariance_quadratic_form(
-        sensitivities,
-        covariance.covariance_matrix,
-    )
-    standard_uncertainty = math.sqrt(variance)
-    if not math.isfinite(standard_uncertainty):
-        raise ValueError(
-            "Propagated fitted-model resistance uncertainty must remain finite"
+    if isinstance(fit_result, PolynomialFitResult):
+        evidence = fit_result.evidence
+        qr = evidence._prediction_qr
+        if qr is None:
+            raise ValueError("Polynomial fit is missing its prediction QR factor")
+        z = (
+            temperature - evidence.scaled_temperature_center_c
+        ) / evidence.scaled_temperature_half_range_c
+        standard_uncertainty = qr.prediction_uncertainty(z)
+        variance = _prediction_variance(standard_uncertainty)
+    else:
+        variance = _covariance_quadratic_form(
+            sensitivities, covariance.covariance_matrix
         )
+        standard_uncertainty = math.sqrt(variance)
 
     return FitCovarianceResistancePropagation(
         temperature_c=temperature,
@@ -538,15 +549,20 @@ def propagate_fit_covariance_to_temperature(
             "Fitted-model temperature parameter sensitivities must remain finite"
         )
 
-    variance = _covariance_quadratic_form(
-        parameter_sensitivities,
-        resistance_propagation.parameter_covariance.covariance_matrix,
-    )
-    standard_uncertainty = math.sqrt(variance)
-    if not math.isfinite(standard_uncertainty):
-        raise ValueError(
-            "Propagated fitted-model temperature uncertainty must remain finite"
+    if isinstance(fit_result, PolynomialFitResult):
+        # J_T = -(dT/dR) J_R. Reuse the QR norm at the inferred temperature
+        # so a second expanded quadratic form cannot undo its precision.
+        resistance_u = resistance_propagation.resistance_standard_uncertainty_ohms
+        standard_uncertainty = abs(temperature_sensitivity) * resistance_u
+        if resistance_u > 0 and standard_uncertainty == 0:
+            raise ValueError("Fitted-model temperature uncertainty underflowed")
+        variance = _prediction_variance(standard_uncertainty)
+    else:
+        variance = _covariance_quadratic_form(
+            parameter_sensitivities,
+            resistance_propagation.parameter_covariance.covariance_matrix,
         )
+        standard_uncertainty = math.sqrt(variance)
 
     return FitCovarianceTemperaturePropagation(
         resistance_ohms=resistance,
@@ -560,6 +576,14 @@ def propagate_fit_covariance_to_temperature(
         temperature_variance_celsius_squared=variance,
         temperature_standard_uncertainty_c=standard_uncertainty,
     )
+
+
+def _prediction_variance(standard_uncertainty: float) -> float:
+    """Both fields in the propagation record must be representable."""
+    variance = standard_uncertainty * standard_uncertainty
+    if not math.isfinite(variance) or (standard_uncertainty > 0 and variance == 0):
+        raise ValueError("Polynomial prediction variance is not finitely representable")
+    return variance
 
 
 def _covariance_quadratic_form(

@@ -12,11 +12,13 @@ model together with immutable fit evidence.
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from . import _curves
+from . import _polynomial_covariance as _poly
 from ._curves import _MAX_POLYNOMIAL_DEGREE
 from .exceptions import InvalidRTDModelError, RTDFitError
 from .models import CallendarVanDusenRTDModel, IEC60751RTDModel, PolynomialRTDModel
@@ -456,6 +458,9 @@ class PolynomialFitEvidence:
     solver: str
     scaled_temperature_center_c: float
     scaled_temperature_half_range_c: float
+    _prediction_qr: _poly.PolynomialQR | None = field(
+        init=False, default=None, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,7 +508,8 @@ def _normalized_inverse_variance_weights(
 
 def _effective_weights(
     observations: tuple[CalibrationObservation, ...],
-) -> tuple[_WeightingMethod, tuple[float, ...] | None]:
+) -> tuple[_WeightingMethod, tuple[float, ...] | None, float | None]:
+    """Return the weighting method, normalized weights and absolute u_min if known."""
     has_weights = [observation.weight is not None for observation in observations]
     has_uncertainties = [
         observation.standard_uncertainty_ohms is not None
@@ -531,7 +537,7 @@ def _effective_weights(
             raise RTDFitError(
                 "Calibration weights have an unrepresentable dynamic range"
             )
-        return "normalized_explicit_weights", effective_weights
+        return "normalized_explicit_weights", effective_weights, None
     if any(has_uncertainties):
         if not all(has_uncertainties):
             raise RTDFitError(
@@ -544,16 +550,17 @@ def _effective_weights(
             assert uncertainty is not None
             uncertainties.append(uncertainty)
         try:
-            _, effective_weights = _normalized_inverse_variance_weights(
-                tuple(uncertainties)
+            minimum_uncertainty, effective_weights = (
+                _normalized_inverse_variance_weights(tuple(uncertainties))
             )
         except ValueError as error:
             raise RTDFitError(str(error)) from error
         return (
             "normalized_inverse_variance_from_standard_uncertainty",
             effective_weights,
+            minimum_uncertainty,
         )
-    return "unweighted", None
+    return "unweighted", None, None
 
 
 class _IllConditionedSystem(RTDFitError):
@@ -731,33 +738,86 @@ def _transform_covariance_matrix(
     )
 
 
-def _covariance_scale_and_method(
-    observations: tuple[CalibrationObservation, ...],
+def _coefficient_scale_bounds(
+    scaled_covariance: tuple[tuple[float, ...], ...],
+    transform: tuple[tuple[float, ...], ...],
+) -> tuple[float, ...]:
+    """Bound coefficient scales before signed re-centering terms cancel."""
+    deviations = tuple(math.sqrt(row[i]) for i, row in enumerate(scaled_covariance))
+    return tuple(
+        math.fsum(abs(value) * deviations[j] for j, value in enumerate(row))
+        for row in transform
+    )
+
+
+def _polynomial_coefficient_covariance(
+    qr: _poly.PolynomialQR,
+    variance_scale: float,
     *,
-    weighting_method: _WeightingMethod,
+    scaled_center_c: float,
+    scaled_half_range_c: float,
+    reference_temperature_c: float,
+) -> tuple[tuple[tuple[float, ...], ...], tuple[float, ...]]:
+    """Re-center fit or planning covariance and bound coefficient scales.
+
+    See DESIGN.md on cancellation in the sensitivity-weighted trace. If the
+    change of basis loses precision, project the rows of A through the original
+    QR factor and form the Gram matrix of scale * A R^-1 instead.
+    """
+    size = len(qr.upper)
+    scaled_covariance = _scale_covariance_matrix(
+        _upper_triangular_information_inverse(qr.upper), variance_scale
+    )
+    transform = _poly.shift_transform(
+        size,
+        scaled_center_c=scaled_center_c,
+        scaled_half_range_c=scaled_half_range_c,
+        reference_temperature_c=reference_temperature_c,
+    )
+    transformed = _transform_covariance_matrix(scaled_covariance, transform)
+    bounds = _coefficient_scale_bounds(scaled_covariance, transform)
+    roundoff_scale = 8 * size**2 * sys.float_info.epsilon
+    if variance_scale > 0 and any(
+        transformed[i][i] <= 0.0
+        or roundoff_scale * bound * bound
+        > _poly.CANCELLATION_SCREEN * transformed[i][i]
+        for i, bound in enumerate(bounds)
+    ):
+        rows = [qr.project(row, i) for i, row in enumerate(transform)]
+        transformed = tuple(
+            tuple(
+                math.fsum(a * b for a, b in zip(left, right, strict=True))
+                for right in rows
+            )
+            for left in rows
+        )
+
+    matrix = tuple(
+        tuple(0.5 * transformed[i][j] + 0.5 * transformed[j][i] for j in range(size))
+        for i in range(size)
+    )
+    # Only an exactly zero estimated residual scale permits zero variances.
+    if (
+        not all(math.isfinite(value) for value in bounds)
+        or not all(math.isfinite(value) for row in matrix for value in row)
+        or (variance_scale > 0 and any(matrix[i][i] <= 0 for i in range(size)))
+    ):
+        raise ValueError("Polynomial covariance is not finitely representable")
+    return matrix, bounds
+
+
+def _covariance_scale_and_method(
+    *,
+    minimum_uncertainty: float | None,
     residuals_ohms: tuple[float, ...],
-    effective_weights: tuple[float, ...] | None,
+    weighted_sum_squared_residual: float | None,
     residual_degrees_of_freedom: int,
 ) -> tuple[
     float | None,
     _CovarianceEstimationMethod | None,
     _CovarianceUnavailableReason | None,
 ]:
-    if weighting_method == "normalized_inverse_variance_from_standard_uncertainty":
-        uncertainties = tuple(
-            observation.standard_uncertainty_ohms for observation in observations
-        )
-        assert all(uncertainty is not None for uncertainty in uncertainties)
-        try:
-            minimum_uncertainty, _ = _normalized_inverse_variance_weights(
-                tuple(
-                    uncertainty
-                    for uncertainty in uncertainties
-                    if uncertainty is not None
-                )
-            )
-        except ValueError:
-            return (None, None, "covariance_not_finitely_representable")
+    if minimum_uncertainty is not None:
         covariance_scale = minimum_uncertainty * minimum_uncertainty
         if not math.isfinite(covariance_scale) or covariance_scale <= 0.0:
             return (None, None, "covariance_not_finitely_representable")
@@ -774,14 +834,10 @@ def _covariance_scale_and_method(
             "residual_variance_requires_positive_degrees_of_freedom",
         )
 
-    if effective_weights is None:
+    sum_squared_residual = weighted_sum_squared_residual
+    if sum_squared_residual is None:
         sum_squared_residual = math.fsum(
             residual * residual for residual in residuals_ohms
-        )
-    else:
-        sum_squared_residual = math.fsum(
-            weight * residual * residual
-            for weight, residual in zip(effective_weights, residuals_ohms, strict=True)
         )
     return (
         sum_squared_residual / residual_degrees_of_freedom,
@@ -816,30 +872,6 @@ def _chi_squared_diagnostics(
         else None
     )
     return (chi_squared, reduced)
-
-
-def _shift_scaled_polynomial_transform(
-    coefficient_count: int,
-    *,
-    scaled_center_c: float,
-    scaled_half_range_c: float,
-    reference_temperature_c: float,
-) -> tuple[tuple[float, ...], ...]:
-    alpha = (reference_temperature_c - scaled_center_c) / scaled_half_range_c
-    beta = 1.0 / scaled_half_range_c
-    return tuple(
-        tuple(
-            (
-                math.comb(scaled_power, shifted_power)
-                * alpha ** (scaled_power - shifted_power)
-                * beta**shifted_power
-                if scaled_power >= shifted_power
-                else 0.0
-            )
-            for scaled_power in range(coefficient_count)
-        )
-        for shifted_power in range(coefficient_count)
-    )
 
 
 def _upper_triangular_condition_inf(upper: list[list[float]]) -> float:
@@ -1181,7 +1213,9 @@ def fit_callendar_van_dusen(
             raise ValueError("Fixed r0_ohms must be greater than zero")
         fixed_values[parameter] = value
 
-    weighting_method, effective_weights = _effective_weights(observation_tuple)
+    weighting_method, effective_weights, minimum_uncertainty = _effective_weights(
+        observation_tuple
+    )
 
     raw_matrix: list[list[float]] = []
     vector: list[float] = []
@@ -1335,10 +1369,9 @@ def fit_callendar_van_dusen(
     )
     covariance_scale, covariance_method, covariance_unavailable_reason = (
         _covariance_scale_and_method(
-            observation_tuple,
-            weighting_method=weighting_method,
+            minimum_uncertainty=minimum_uncertainty,
             residuals_ohms=residuals,
-            effective_weights=effective_weights,
+            weighted_sum_squared_residual=weighted_sum_squared_residual,
             residual_degrees_of_freedom=residual_degrees_of_freedom,
         )
     )
@@ -1546,7 +1579,9 @@ def fit_iec60751_r0(
                 "Minimum fitted temperature must be below maximum fitted temperature"
             )
 
-    weighting_method, effective_weights = _effective_weights(observation_tuple)
+    weighting_method, effective_weights, minimum_uncertainty = _effective_weights(
+        observation_tuple
+    )
 
     numerator_terms: list[float] = []
     denominator_terms: list[float] = []
@@ -1610,10 +1645,9 @@ def fit_iec60751_r0(
     )
     covariance_scale, covariance_method, covariance_unavailable_reason = (
         _covariance_scale_and_method(
-            observation_tuple,
-            weighting_method=weighting_method,
+            minimum_uncertainty=minimum_uncertainty,
             residuals_ohms=residuals,
-            effective_weights=effective_weights,
+            weighted_sum_squared_residual=weighted_sum_squared_residual,
             residual_degrees_of_freedom=residual_degrees_of_freedom,
         )
     )
@@ -1754,20 +1788,18 @@ def fit_polynomial(
             "calibration span"
         )
 
-    weighting_method, effective_weights = _effective_weights(observation_tuple)
+    weighting_method, effective_weights, minimum_uncertainty = _effective_weights(
+        observation_tuple
+    )
     matrix: list[list[float]] = []
     vector: list[float] = []
     for index, observation in enumerate(observation_tuple):
         scaled_temperature = (
             observation.temperature_c - scaled_center_c
         ) / scaled_half_range_c
-        row = [1.0]
-        for _ in range(degree):
-            row.append(row[-1] * scaled_temperature)
-
         weight = 1.0 if effective_weights is None else effective_weights[index]
         row_scale = math.sqrt(weight)
-        matrix.append([value * row_scale for value in row])
+        matrix.append(_poly.weighted_row(scaled_temperature, degree, row_scale))
         vector.append(observation.resistance_ohms * row_scale)
 
     scaled_coefficients, condition_number, upper = _householder_least_squares(
@@ -1844,52 +1876,38 @@ def fit_polynomial(
     )
     covariance_scale, covariance_method, covariance_unavailable_reason = (
         _covariance_scale_and_method(
-            observation_tuple,
-            weighting_method=weighting_method,
+            minimum_uncertainty=minimum_uncertainty,
             residuals_ohms=residuals,
-            effective_weights=effective_weights,
+            weighted_sum_squared_residual=weighted_sum_squared_residual,
             residual_degrees_of_freedom=residual_degrees_of_freedom,
         )
     )
     parameter_covariance: FitParameterCovariance | None = None
+    prediction_qr = None
     if covariance_scale is not None:
         assert covariance_method is not None
         try:
-            scaled_information_inverse = _upper_triangular_information_inverse(upper)
-            scaled_covariance = _scale_covariance_matrix(
-                scaled_information_inverse, covariance_scale
+            if not math.isfinite(covariance_scale) or (
+                covariance_scale == 0 and any(residuals)
+            ):
+                raise ValueError("Residual variance scale is not representable")
+            scale = (
+                minimum_uncertainty
+                if minimum_uncertainty is not None
+                else math.sqrt(covariance_scale)
             )
-            transform = _shift_scaled_polynomial_transform(
-                len(scaled_coefficients),
+            qr = _poly.PolynomialQR(upper, scale)
+            model_basis_covariance, _ = _polynomial_coefficient_covariance(
+                qr,
+                covariance_scale,
                 scaled_center_c=scaled_center_c,
                 scaled_half_range_c=scaled_half_range_c,
                 reference_temperature_c=reference_temperature_c,
             )
-            transformed_covariance = _transform_covariance_matrix(
-                scaled_covariance, transform
-            )
-            model_basis_covariance = tuple(
-                tuple(
-                    0.5 * transformed_covariance[row][column]
-                    + 0.5 * transformed_covariance[column][row]
-                    for column in range(len(transformed_covariance))
-                )
-                for row in range(len(transformed_covariance))
-            )
         except (OverflowError, ValueError):
-            model_basis_covariance = ()
-        if (
-            not model_basis_covariance
-            or not all(
-                math.isfinite(value) for row in model_basis_covariance for value in row
-            )
-            or not all(
-                model_basis_covariance[index][index] >= 0.0
-                for index in range(len(model_basis_covariance))
-            )
-        ):
             covariance_unavailable_reason = "covariance_not_finitely_representable"
         else:
+            prediction_qr = qr
             parameter_covariance = FitParameterCovariance(
                 parameter_names=tuple(
                     f"a{power}" for power in range(len(scaled_coefficients))
@@ -1929,4 +1947,6 @@ def fit_polynomial(
         scaled_temperature_center_c=scaled_center_c,
         scaled_temperature_half_range_c=scaled_half_range_c,
     )
+    # Keep solver state private and out of the public constructor and repr.
+    object.__setattr__(evidence, "_prediction_qr", prediction_qr)
     return PolynomialFitResult(model=model, evidence=evidence)

@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+* Polynomial calibration fits now reuse their weighted QR factor to propagate resistance and temperature uncertainty. This prevents strongly correlated coefficients from producing a false zero or a distorted uncertainty. The public covariance matrix remains in the fitted model's reference basis.
 * Release checks now exercise tabulated model reconstruction and all three calibration planners after installing each distribution. The test suite runs Learn Python examples in page order, including the corrected self-heating and resistance-reader examples.
 * Calibration planners now recover representable priority totals when individual interval products round away or their rounded sum overflows. Unrepresentable totals and moment accumulation failures raise `RTDExperimentDesignError` consistently across equivalent partitions.
 * Conformance generation and release verification now check the required v1 files independently of the checkout contents. A missing schema or example blocks release even when its manifest entry is also missing.

@@ -180,6 +180,11 @@ resistance covariance transformation is exact at fixed temperature. For custom
 CVD fits, covariance is retained in the public `R0`/`A`/`B`/`C` parameter basis;
 when `R0` and shape coefficients are jointly estimated, forward propagation is a
 first-order local transformation because those parameters enter multiplicatively.
+For polynomial fits, pass the result from `fit_polynomial()`. Both
+propagation functions use its retained QR factor to avoid cancellation
+in the expanded covariance calculation. An unrepresentable prediction
+variance raises `ValueError`.
+
 The fit must have available parameter covariance. This result covers fitted-model uncertainty only; it does
 not automatically combine acquisition uncertainty, reference-temperature
 uncertainty, drift, tolerance, or other budget components.

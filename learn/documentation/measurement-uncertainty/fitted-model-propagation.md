@@ -75,6 +75,13 @@ J = (1, x, x², ...)
 That is why the covariance milestone retained this basis instead of pretending
 that the normalized deployable polynomial coefficients were independently fitted.
 
+Use the propagation functions on the original fit result. When coefficients
+are strongly correlated, multiplying the rounded covariance entries by hand
+can give a misleadingly small uncertainty, even zero. The functions reuse
+the fit's QR factorization to evaluate the same covariance law accurately.
+The matrix and sensitivity vector still describe the polynomial at its
+declared reference temperature.
+
 ```python
 fit = fitting.fit_polynomial(
     (
