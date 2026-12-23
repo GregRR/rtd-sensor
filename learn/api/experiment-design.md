@@ -197,6 +197,14 @@ gives the slope approaching from the left. When the slopes differ, check
 `location.side` to see whether the maximum occurs at the `point` or is
 approached as a `left_limit`. The isolated point carries no integration weight.
 
+The planner uses the original QR factor from the selected calibration runs
+to locate interior peaks and evaluate uncertainty at each candidate for the
+maximum. This matters when one observation is much more precise than the
+others. Rounding in the published coefficient covariance can hide a small
+resistance uncertainty that becomes a large temperature uncertainty where
+the sensor's resistance changes very little per degree. Use
+`full_range_maximum` for the peak and its locations.
+
 An established maximum must cover the weighted RMS standard uncertainty
 within a relative numerical allowance of `5e-7`. A larger shortfall raises
 `RTDExperimentDesignError`. This check runs after selection and leaves

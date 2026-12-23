@@ -2276,11 +2276,36 @@ partition derivative-root problems and apply bounded deterministic bisection so 
 narrow interior extremum cannot hide between arbitrary sample points. The
 stationary polynomial must be constructed in a numerically suitable local coordinate
 for each piece rather than unnecessarily expanding high powers of raw Celsius values.
-For ``q(x) = phi(x)^T C_theta phi(x)``, its local power coefficient at degree ``k``
-is the deterministic anti-diagonal sum of covariance elements with ``i + j = k``;
-polynomial differentiation and multiplication then construct ``q' r - 2 q r'`` in
-the same local coordinate using cancellation-aware summation where coefficients are
-combined.
+
+The maximum uses the original weighted Householder factor ``R`` on **every**
+selected design. The integrated trace screen tests a weighted average and
+cannot detect cancellation at an isolated temperature. For example, a line
+through independent runs at −1 and +1 °C with standard uncertainties 1 and
+``1e-9 Ω`` interpolates them exactly. Its variance at +1 °C is ``1e-18 Ω²``.
+Rounding the midpoint covariance entries to binary64 can make their signed
+sum zero there. If the table slope is 1 Ω/°C up to the knot and about
+``1e-10 Ω/°C`` on its right, the exact point gives about 10 °C uncertainty.
+Losing that point suggests a maximum of 1 °C at −1 °C, still above the
+uniform weighted RMS of about 0.577 °C.
+
+For each piece let ``x = T - T_piece`` and let ``A`` map scaled coefficients
+to powers of ``x``. Project each row through the same triangular solve used
+for fitted predictions to obtain ``P = A R^-1``. Each column of ``P`` holds
+one polynomial. Sum their squares directly in the local coordinate.
+
+```text
+q(T) / u_min² = sum_j (sum_i P[i,j] x^i)²
+coefficient[k] = fsum(P[i,j] P[l,j] for i + l = k and all j)
+```
+
+This shifts the basis before forming products. Translating the rounded
+midpoint covariance can erase the small constant term that places an
+interior peak near a precise observation. Use these coefficients in
+``h`` with the local slope polynomial. Omitting the common positive factor
+``u_min²`` preserves the roots and avoids an unnecessary square of the
+uncertainty scale in products with the slope. For example, scaling both
+resistances and their uncertainties by ``1e±115`` would otherwise introduce
+a factor of ``1e±345`` into the stationary equation.
 
 The existing production root machinery has been exercised for polynomial-model
 validation through degree 12, whereas this stationary equation can reach degree 34.
@@ -2294,9 +2319,14 @@ documented numerical envelope.
 
 For every smooth structural piece, the maximum search evaluates ordinary endpoints
 and every interior root of ``h``. At declared nonsmooth boundaries it additionally
-evaluates both one-sided limiting sensitivities settled above. Final variance values
-are evaluated from the frozen covariance quadratic form and authoritative nominal
-sensitivity, not from the root-locating polynomial itself. The diagnostic retains
+evaluates both one-sided limiting sensitivities settled above. At each candidate
+temperature, return to the original scaled observation coordinate ``z`` and
+solve ``R^T y = (1, z, ..., z^d)^T`` afresh. Compute
+``u_R = hypot(u_min y_0, ..., u_min y_d)`` and ``v_T = (u_R / r)²`` using
+each applicable slope. This restores the physical scale and avoids evaluating
+either expanded polynomial for the prediction. Missing QR evidence or a
+nonfinite or zero computed variance for a positive uncertainty scale raises
+``RTDExperimentDesignError``. The diagnostic retains
 
 ```text
 maximum_predicted_standard_uncertainty_c
@@ -2594,6 +2624,9 @@ coverage includes at least:
 - an independently derived high-precision top-degree stationary-polynomial fixture
   exercising a near-degree-34 ``h(T)`` and a numerically difficult admissible case;
 - a deliberately narrow interior maximum that a coarse grid would miss;
+- saturated interpolation at a precise endpoint and a shifted interior
+  peak where translating the rounded covariance loses significant digits;
+- peak invariance under common scaling of resistances and their uncertainties;
 - left- versus right-side maxima at a nonsmooth package-model boundary;
 - a full-range maximum located inside a zero-weight interval;
 - exact tied maximum locations;

@@ -1067,6 +1067,12 @@ def _test_covariance(
     *,
     reference_temperature_c: float,
 ) -> ProspectivePolynomialCovariance:
+    # Give the analytical two-coefficient fixtures a matching triangular
+    # factor. For R = ((a, b), (0, c)), q(x) = 1/a² + (x - b/a)²/c².
+    (intercept, cross), (_, slope) = covariance_matrix
+    a = 1 / math.sqrt(intercept - cross * cross / slope)
+    b = -a * cross / slope
+    c = 1 / math.sqrt(slope)
     return ProspectivePolynomialCovariance(
         covariance_matrix=covariance_matrix,
         parameter_names=tuple(f"a{power}" for power in range(len(covariance_matrix))),
@@ -1077,6 +1083,8 @@ def _test_covariance(
         scaled_system_condition_limit=1.0e10,
         conditioning_method="test",
         solver="test",
+        scaled_qr_upper=((a, b), (0.0, c)),
+        minimum_standard_uncertainty_ohms=1.0,
     )
 
 
@@ -1171,7 +1179,7 @@ def test_full_range_maximum_retains_exact_tied_endpoint_locations() -> None:
     )
 
     assert result.status == "established"
-    assert result.maximum_variance_c2 == 2.0
+    assert result.maximum_variance_c2 == pytest.approx(2.0, abs=math.ulp(2.0))
     assert result.maximum_standard_uncertainty_c == math.sqrt(2.0)
     assert result.locations == (
         experiment_design.MaximumUncertaintyLocation(-1.0, "point"),
@@ -1336,6 +1344,156 @@ def test_upper_knot_can_be_maximal_only_from_the_left(family: str) -> None:
     assert result.locations == (
         experiment_design.MaximumUncertaintyLocation(10, "left_limit"),
     )
+
+
+@pytest.mark.parametrize("scale", [1e-90, 1.0, 1e90])
+def test_planners_retain_precise_run_variance_at_upper_knot(scale: float) -> None:
+    model = TabulatedRTDModel(
+        points=(
+            TabulatedRTDPoint(temperature_c=-1, resistance_ohms=1),
+            TabulatedRTDPoint(temperature_c=1, resistance_ohms=3),
+            TabulatedRTDPoint(temperature_c=2, resistance_ohms=3.0000000001),
+        )
+    )
+    runs = (CalibrationRun(-1, scale), CalibrationRun(1, scale * 1e-9))
+    request = PolynomialDesignRequest(
+        candidates=runs,
+        degree=1,
+        repeat_policy="distinct_only",
+        fitted_minimum_temperature_c=-1,
+        fitted_maximum_temperature_c=1,
+        nominal_minimum_temperature_c=-1,
+        nominal_maximum_temperature_c=2,
+        priority_intervals=(OperatingPriorityInterval(-1, 1, 1),),
+    )
+    complete = plan_complete_design(model, request, run_count=2)
+    next_plan = plan_next_observation(model, request, existing_runs=runs[:1])
+    profile = plan_run_budget_profile(
+        model, request, minimum_run_count=2, maximum_run_count=2
+    )
+    # A saturated line interpolates each observation. On [-1, 1) the
+    # slope is 1 and the largest u is scale. The right-hand slope at 1
+    # amplifies the much smaller u there to about 10 * scale.
+    expected = runs[1].standard_uncertainty_ohms / (3.0000000001 - 3.0)
+    maximum = complete.full_range_maximum
+    assert maximum.status == "established"
+    assert maximum.locations == (
+        experiment_design.MaximumUncertaintyLocation(1, "point"),
+    )
+    assert maximum.maximum_standard_uncertainty_c == pytest.approx(
+        expected, rel=5e-7, abs=0
+    )
+    assert maximum.maximum_variance_c2 == pytest.approx(expected**2, rel=5e-7, abs=0)
+    assert complete.weighted_rms_standard_uncertainty_c == pytest.approx(
+        math.hypot(scale, scale * 1e-9) / math.sqrt(3),
+        rel=5e-7,
+        abs=0,
+    )
+    assert next_plan.full_range_maximum == maximum
+    assert profile.rows[0].plan == complete
+
+
+def test_shifted_stationary_polynomial_resolves_narrow_zero_priority_peak() -> None:
+    # With y = (T - origin)/d the second piece has r = d/8 * (1 + y²/16).
+    # Linear interpolation through -1 and 1 gives
+    # q/d² = (y+2)²/4 + (1 + d*(y+2)/2)².
+    # At d -> 0 the derivative of q/r² has sign -(y-2)(y+4)².
+    # The peak at y=2 shifts by O(d²) in Celsius, below one ulp here.
+    d = 2.0**-30
+    origin = 1 + 2 * d
+    width = 2.0**-10
+    join, upper = origin - width, origin + width
+    linear, cubic = d / 16, 1 / (768 * d)
+    model = PiecewisePolynomialRTDModel(
+        reference_resistance_ohms=2,
+        segments=(
+            PiecewisePolynomialSegment(
+                minimum_temperature_c=-1,
+                maximum_temperature_c=join,
+                coefficients=(1, 0.5),
+            ),
+            PiecewisePolynomialSegment(
+                minimum_temperature_c=join,
+                maximum_temperature_c=upper,
+                temperature_origin_c=origin,
+                coefficients=(
+                    1 + join / 2 + width * (linear + width**2 * cubic),
+                    linear,
+                    0,
+                    cubic,
+                ),
+            ),
+        ),
+    )
+    request = PolynomialDesignRequest(
+        candidates=(CalibrationRun(1, d),),
+        degree=1,
+        repeat_policy="distinct_only",
+        fitted_minimum_temperature_c=-1,
+        fitted_maximum_temperature_c=upper,
+        nominal_minimum_temperature_c=-1,
+        nominal_maximum_temperature_c=upper,
+        priority_intervals=(
+            OperatingPriorityInterval(-1, 0, 1),
+            OperatingPriorityInterval(0, upper, 0),
+        ),
+    )
+    plan = plan_next_observation(model, request, existing_runs=(CalibrationRun(-1, 1),))
+    maximum = plan.full_range_maximum
+    assert maximum.maximum_stationary_polynomial_degree == 3
+    assert maximum.locations == (
+        experiment_design.MaximumUncertaintyLocation(origin + 2 * d, "point"),
+    )
+    expected = (4 + (1 + 2 * d) ** 2) / (1.25 / 8) ** 2
+    assert maximum.maximum_variance_c2 == pytest.approx(expected, rel=5e-7)
+
+
+@pytest.mark.parametrize("scale", [1e-115, 1.0, 1e115])
+def test_stationary_peak_is_invariant_to_common_resistance_scale(scale: float) -> None:
+    # q = scale² (1 + T²)/2, r = scale (1 + 3T²). Including scale³
+    # in h can erase every root or overflow despite v_T being unchanged.
+    model = PolynomialRTDModel(
+        reference_resistance_ohms=16 * scale,
+        coefficients=(1 / 16, 0, 1 / 16),
+        minimum_temperature_c=-2,
+        maximum_temperature_c=2,
+    )
+    runs = (CalibrationRun(-1, scale), CalibrationRun(1, scale))
+    maximum = _complete_unit_plan(runs, 2, model=model).full_range_maximum
+    assert maximum.maximum_variance_c2 == pytest.approx(0.5, rel=1e-14)
+    assert maximum.stationary_root_count == 1
+    (location,) = maximum.locations
+    assert location.side == "point"
+    assert location.temperature_c == pytest.approx(0, abs=1e-14)
+
+
+def test_maximum_requires_the_original_prediction_system() -> None:
+    covariance = _prospective_polynomial_covariance(
+        (-1, 1), (1, 1e-9), degree=1, planning_reference_temperature_c=0
+    )
+    piece = experiment_design.ResistanceSensitivityPiece(-1, 1, 0, (1.0,))
+    for invalid in (
+        replace(covariance, scaled_qr_upper=()),
+        replace(covariance, scaled_qr_upper=((1.0, 1.0), (0.0, 0.0))),
+        replace(covariance, scaled_qr_upper=((1.0, math.inf), (0.0, 1.0))),
+        replace(covariance, minimum_standard_uncertainty_ohms=None),
+        replace(covariance, minimum_standard_uncertainty_ohms=0.0),
+        replace(covariance, scaled_temperature_half_range_c=0.0),
+        replace(covariance, scaled_temperature_center_c=math.nan),
+    ):
+        with pytest.raises(RTDExperimentDesignError, match="complete QR"):
+            _numerics._maximum_from_pieces(invalid, (piece,))
+        assert _numerics._maximum_from_pieces(invalid, None).status == "not_established"
+
+
+@pytest.mark.parametrize("slope", [1e-200, 1e200])
+def test_maximum_rejects_unrepresentable_temperature_variance(slope: float) -> None:
+    covariance = _prospective_polynomial_covariance(
+        (-1, 1), (1, 1), degree=1, planning_reference_temperature_c=0
+    )
+    piece = experiment_design.ResistanceSensitivityPiece(-1, 1, 0, (slope,))
+    with pytest.raises(RTDExperimentDesignError, match="temperature variance"):
+        _numerics._maximum_from_pieces(covariance, (piece,))
 
 
 @pytest.mark.parametrize("family", ["table", "polynomial"])
@@ -2558,6 +2716,30 @@ def test_cancellation_can_make_the_expanded_trace_negative() -> None:
     assert trace.expanded_trace_c2 is not None and trace.expanded_trace_c2 < 0
     assert trace.objective_variance_c2 == pytest.approx(
         float(_exact_interpolation_objective(runs)), rel=5e-7, abs=0
+    )
+
+
+def test_clustered_design_uses_qr_for_both_score_and_peak() -> None:
+    runs = tuple(CalibrationRun(t, 0.01) for t in (*range(7), 78))
+    request = replace(_concentrated_request(7, 78), candidates=runs)
+    model = TabulatedRTDModel(
+        points=(
+            TabulatedRTDPoint(temperature_c=0, resistance_ohms=1),
+            TabulatedRTDPoint(temperature_c=78, resistance_ohms=79),
+            TabulatedRTDPoint(temperature_c=79, resistance_ohms=79.000000000001),
+        )
+    )
+    plan = plan_complete_design(model, request, run_count=8)
+    assert plan.evidence.selected.score.trace.trace_method == "qr_kronrod_squared_norm"
+    # Degree seven interpolates all eight runs. The expanded covariance
+    # overstates the resistance variance at the isolated knot by two orders
+    # of magnitude, even though the true value there is simply 0.01².
+    expected = 0.01 / (79.000000000001 - 79)
+    assert plan.full_range_maximum.locations == (
+        experiment_design.MaximumUncertaintyLocation(78, "point"),
+    )
+    assert plan.full_range_maximum.maximum_variance_c2 == pytest.approx(
+        expected**2, rel=5e-7
     )
 
 

@@ -51,7 +51,6 @@ from .fitting import (
     _polynomial_coefficient_covariance,
     _validate_degree,
 )
-from .uncertainty import _covariance_quadratic_form
 
 
 @dataclass(frozen=True, slots=True)
@@ -1296,39 +1295,78 @@ def _package_sensitivity_pieces(
     return None
 
 
+def _prediction_qr(covariance: ProspectivePolynomialCovariance) -> _poly.PolynomialQR:
+    """Use the design's original system for both score and peak predictions."""
+    upper = covariance.scaled_qr_upper
+    scale = covariance.minimum_standard_uncertainty_ohms
+    size = len(covariance.parameter_names)
+    half_range = covariance.scaled_temperature_half_range_c
+    if (
+        scale is None
+        or not math.isfinite(scale)
+        or scale <= 0
+        or not math.isfinite(covariance.scaled_temperature_center_c)
+        or not math.isfinite(half_range)
+        or half_range <= 0
+        or not size
+        or len(upper) != size
+        or any(
+            len(row) != size or row[i] == 0 or not all(map(math.isfinite, row))
+            for i, row in enumerate(upper)
+        )
+    ):
+        raise RTDExperimentDesignError(
+            "Polynomial prediction requires complete QR evidence"
+        )
+    return _poly.PolynomialQR(upper, scale)
+
+
+def _planning_basis_transform(
+    covariance: ProspectivePolynomialCovariance,
+    reference_temperature_c: float,
+) -> tuple[tuple[float, ...], ...]:
+    """Map the design's scaled basis to the requested local powers."""
+    return _poly.shift_transform(
+        len(covariance.parameter_names),
+        scaled_center_c=covariance.scaled_temperature_center_c,
+        scaled_half_range_c=covariance.scaled_temperature_half_range_c,
+        reference_temperature_c=reference_temperature_c,
+    )
+
+
 def _variance_polynomial_in_local_coordinate(
-    covariance_matrix: tuple[tuple[float, ...], ...],
-    *,
-    planning_reference_temperature_c: float,
+    qr: _poly.PolynomialQR,
+    covariance: ProspectivePolynomialCovariance,
     local_origin_temperature_c: float,
 ) -> tuple[float, ...]:
-    """Return q(T)=phi(T).T C phi(T) in one local temperature coordinate."""
+    """Build q/u_min² for root finding (DESIGN.md, full-range maximum)."""
 
-    dimension = len(covariance_matrix)
-    maximum_power = 2 * (dimension - 1)
-    coefficient_terms: list[list[float]] = [[] for _ in range(maximum_power + 1)]
-    shift = local_origin_temperature_c - planning_reference_temperature_c
+    size = len(qr.upper)
     try:
-        for row in range(dimension):
-            for column in range(dimension):
-                source_power = row + column
-                covariance = covariance_matrix[row][column]
-                for target_power in range(source_power + 1):
-                    coefficient_terms[target_power].append(
-                        covariance
-                        * math.comb(source_power, target_power)
-                        * shift ** (source_power - target_power)
-                    )
-        coefficients = tuple(math.fsum(terms) for terms in coefficient_terms)
-    except OverflowError as error:
+        transform = _planning_basis_transform(covariance, local_origin_temperature_c)
+        # Shift the basis before squaring. Translating the rounded covariance
+        # can erase entire coefficients near a precisely measured temperature.
+        rows = [qr.project(row, i) for i, row in enumerate(transform)]
+        # Each column j of A R^-1 is a polynomial of degree at most j.
+        terms: list[list[float]] = [[] for _ in range(2 * size - 1)]
+        for j in range(size):
+            for i in range(j + 1):
+                for k in range(j + 1):
+                    terms[i + k].append(rows[i][j] * rows[k][j])
+        coefficients = tuple(math.fsum(values) for values in terms)
+    except (OverflowError, ValueError) as error:
         raise RTDExperimentDesignError(
             "Predicted fitted-curve variance polynomial is not finitely representable"
         ) from error
-    if not all(math.isfinite(value) for value in coefficients):
+    if (
+        not all(map(math.isfinite, coefficients))
+        or coefficients[0] <= 0
+        or coefficients[-1] <= 0
+    ):
         raise RTDExperimentDesignError(
             "Predicted fitted-curve variance polynomial is not finitely representable"
         )
-    return _trim_polynomial(coefficients)
+    return coefficients
 
 
 def _multiply_polynomials(
@@ -1345,7 +1383,7 @@ def _multiply_polynomials(
                     left_coefficient * right_coefficient
                 )
         result = tuple(math.fsum(component_terms) for component_terms in terms)
-    except OverflowError as error:
+    except (OverflowError, ValueError) as error:
         raise RTDExperimentDesignError(
             "Stationary-point polynomial is not finitely representable"
         ) from error
@@ -1413,41 +1451,17 @@ def _stationary_roots_in_interval(
     return roots
 
 
-def _predicted_resistance_variance(
-    covariance: ProspectivePolynomialCovariance,
-    temperature_c: float,
-) -> float:
-    x = temperature_c - covariance.reference_temperature_c
-    basis = [1.0]
-    for _ in range(len(covariance.covariance_matrix) - 1):
-        basis.append(basis[-1] * x)
-    try:
-        return _covariance_quadratic_form(
-            tuple(basis),
-            covariance.covariance_matrix,
-        )
-    except (OverflowError, ValueError) as error:
-        raise RTDExperimentDesignError(
-            "Predicted fitted-curve temperature variance is not finitely representable"
-        ) from error
-
-
 def _temperature_variance(
-    resistance_variance: float, resistance_sensitivity: float
+    resistance_uncertainty: float, resistance_sensitivity: float
 ) -> float:
     if not math.isfinite(resistance_sensitivity) or resistance_sensitivity <= 0.0:
         raise RTDExperimentDesignError(
             "Package analytical resistance sensitivity must remain finite and "
             "strictly positive"
         )
-    try:
-        inverse_sensitivity = 1.0 / resistance_sensitivity
-        variance = resistance_variance * inverse_sensitivity * inverse_sensitivity
-    except OverflowError as error:
-        raise RTDExperimentDesignError(
-            "Predicted fitted-curve temperature variance is not finitely representable"
-        ) from error
-    if not math.isfinite(variance) or variance < 0.0:
+    uncertainty = resistance_uncertainty / resistance_sensitivity
+    variance = uncertainty * uncertainty
+    if not math.isfinite(variance) or variance <= 0.0:
         raise RTDExperimentDesignError(
             "Predicted fitted-curve temperature variance is not finitely representable"
         )
@@ -1519,15 +1533,17 @@ def _maximum_from_pieces(
             "No analytical nominal-model sensitivity piece covers the fitted range"
         )
 
+    qr = _prediction_qr(covariance)
+    # The common positive u_min² cancels from h = 0. Leave it out before
+    # multiplying by the slope, which can otherwise overflow or underflow.
+    root_qr = replace(qr, scale=1.0)
     evaluations: list[tuple[float, MaximumUncertaintyLocation]] = []
     stationary_root_count = 0
     maximum_stationary_degree = 0
 
     for piece_index, piece in enumerate(pieces):
         variance_coefficients = _variance_polynomial_in_local_coordinate(
-            covariance.covariance_matrix,
-            planning_reference_temperature_c=covariance.reference_temperature_c,
-            local_origin_temperature_c=piece.local_origin_temperature_c,
+            root_qr, covariance, piece.local_origin_temperature_c
         )
         stationary = _stationary_polynomial(
             variance_coefficients,
@@ -1560,9 +1576,16 @@ def _maximum_from_pieces(
         )
         for location in candidates:
             temperature_c = location.temperature_c
-            resistance_variance = _predicted_resistance_variance(
-                covariance, temperature_c
-            )
+            z = (
+                temperature_c - covariance.scaled_temperature_center_c
+            ) / covariance.scaled_temperature_half_range_c
+            try:
+                resistance_uncertainty = qr.prediction_uncertainty(z)
+            except ValueError as error:
+                raise RTDExperimentDesignError(
+                    "Predicted fitted-curve resistance uncertainty is not "
+                    "finitely representable"
+                ) from error
             slope = _polynomial_value(
                 piece.coefficients_ohms_per_celsius,
                 temperature_c - piece.local_origin_temperature_c,
@@ -1576,13 +1599,13 @@ def _maximum_from_pieces(
                 # One q(T), two distinct sensitivities at the same temperature.
                 evaluations.append(
                     (
-                        _temperature_variance(resistance_variance, slope),
+                        _temperature_variance(resistance_uncertainty, slope),
                         MaximumUncertaintyLocation(temperature_c, "left_limit"),
                     )
                 )
                 slope = point_slope
             evaluations.append(
-                (_temperature_variance(resistance_variance, slope), location)
+                (_temperature_variance(resistance_uncertainty, slope), location)
             )
 
     maximum_variance = max(value for value, _ in evaluations)
@@ -1716,23 +1739,16 @@ def _factorized_objectives(
     moment: SensitivityWeightedMomentMatrix,
 ) -> tuple[float, float]:
     """Compute the Kronrod and embedded Gauss traces as positive squared norms."""
-    upper = covariance.scaled_qr_upper
-    uncertainty = covariance.minimum_standard_uncertainty_ohms
+    qr = _prediction_qr(covariance)
     reference = moment.factor_reference_temperature_c
     size = len(moment.parameter_names)
-    if (
-        uncertainty is None
-        or reference is None
-        or any(
-            len(matrix) != size or any(len(row) != size for row in matrix)
-            for matrix in (upper, moment.kronrod_factor, moment.gauss_factor)
-        )
+    if reference is None or any(
+        len(matrix) != size or any(len(row) != size for row in matrix)
+        for matrix in (moment.kronrod_factor, moment.gauss_factor)
     ):
         raise RTDExperimentDesignError(
             "Cancellation requires complete QR and moment factors"
         )
-
-    qr = _poly.PolynomialQR(upper, uncertainty)
 
     def squared_norm(factor: tuple[tuple[float, ...], ...]) -> float:
         terms: list[float] = []
@@ -1746,12 +1762,7 @@ def _factorized_objectives(
         return math.fsum(terms)
 
     try:
-        transform = _poly.shift_transform(
-            size,
-            scaled_center_c=covariance.scaled_temperature_center_c,
-            scaled_half_range_c=covariance.scaled_temperature_half_range_c,
-            reference_temperature_c=reference,
-        )
+        transform = _planning_basis_transform(covariance, reference)
         scores = squared_norm(moment.kronrod_factor), squared_norm(moment.gauss_factor)
     except (OverflowError, ValueError, ZeroDivisionError) as error:
         raise RTDExperimentDesignError(
