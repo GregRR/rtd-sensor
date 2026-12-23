@@ -1351,6 +1351,118 @@ def test_fit_callendar_van_dusen_positive_range_omits_c() -> None:
     assert result.model.b == pytest.approx(source.b)
 
 
+@pytest.mark.parametrize(
+    ("temperatures", "minimum", "maximum"),
+    [
+        ((0.0, 100.0, -150.0), 0.0, 100.0),
+        ((-150.0,), 20.0, 100.0),
+        ((math.nextafter(0.0, -math.inf), 100.0), 0.0, 100.0),
+        ((0.0, 100.0), -150.0, 100.0),
+        ((-150.0, 100.0), None, None),
+    ],
+    ids=["narrowed", "disjoint", "just-below-zero", "range-only", "inferred"],
+)
+def test_cvd_requires_c_for_negative_observations_or_range(
+    temperatures: tuple[float, ...], minimum: float | None, maximum: float | None
+) -> None:
+    with pytest.raises(ValueError, match="fixed value for c.*below 0"):
+        fit_callendar_van_dusen(
+            iter(_iec_observations(100.0, temperatures)),
+            fit_parameters=("r0_ohms",),
+            a=3.9083e-3,
+            b=-5.775e-7,
+            minimum_temperature_c=minimum,
+            maximum_temperature_c=maximum,
+        )
+
+
+def test_cvd_fixed_r0_shape_fit_requires_c_outside_narrowed_range() -> None:
+    observations = _iec_observations(100.0, (-150.0, 0.0, 100.0))
+    with pytest.raises(ValueError, match="fixed value for c.*below 0"):
+        fit_callendar_van_dusen(
+            observations,
+            fit_parameters=("a",),
+            r0_ohms=100.0,
+            b=-5.775e-7,
+            c=None,
+            minimum_temperature_c=0.0,
+            maximum_temperature_c=100.0,
+        )
+
+
+def test_cvd_signed_zero_needs_no_negative_branch() -> None:
+    result = fit_callendar_van_dusen(
+        _iec_observations(100.0, (-0.0, 100.0)),
+        fit_parameters=("r0_ohms",),
+        a=3.9083e-3,
+        b=-5.775e-7,
+        minimum_temperature_c=-0.0,
+        maximum_temperature_c=100.0,
+    )
+    assert result.model.c is None
+    assert result.model.r0_ohms == pytest.approx(100.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("c", [-4.183e-12, 0.0])
+def test_cvd_fixed_c_controls_fit_and_residuals_outside_model_range(c: float) -> None:
+    observations = _iec_observations(100.0, (-150.0, 0.0, 100.0))
+    a, b = 3.9083e-3, -5.775e-7
+    result = fit_callendar_van_dusen(
+        observations,
+        fit_parameters=("r0_ohms",),
+        a=a,
+        b=b,
+        c=c,
+        minimum_temperature_c=0.0,
+        maximum_temperature_c=100.0,
+    )
+
+    # Independent one-column least squares, R0 = sum(rho * R) / sum(rho²).
+    ratios = (
+        1 - 150 * a + 150**2 * b + 250 * 150**3 * c,
+        1.0,
+        1 + 100 * a + 100**2 * b,
+    )
+    pairs = tuple(zip(observations, ratios, strict=True))
+    expected = math.fsum(obs.resistance_ohms * rho for obs, rho in pairs) / math.fsum(
+        rho**2 for rho in ratios
+    )
+    assert result.model.c == c
+    assert result.model.r0_ohms == pytest.approx(expected, abs=1e-12)
+    assert result.model.minimum_temperature_c == 0.0
+    assert result.evidence.observation_minimum_temperature_c == -150.0
+    assert result.evidence.residuals_ohms == pytest.approx(
+        tuple(obs.resistance_ohms - expected * rho for obs, rho in pairs), abs=1e-12
+    )
+
+
+@pytest.mark.parametrize("fit_r0", [False, True])
+def test_cvd_can_estimate_c_from_observations_outside_output_range(
+    fit_r0: bool,
+) -> None:
+    observations = tuple(
+        CalibrationObservation(
+            obs.temperature_c, obs.resistance_ohms, standard_uncertainty_ohms=0.01
+        )
+        for obs in _iec_observations(100.0, (-150.0, -50.0, 0.0, 100.0))
+    )
+    result = fit_callendar_van_dusen(
+        observations,
+        fit_parameters=("r0_ohms", "c") if fit_r0 else ("c",),
+        r0_ohms=None if fit_r0 else 100.0,
+        a=3.9083e-3,
+        b=-5.775e-7,
+        minimum_temperature_c=0.0,
+        maximum_temperature_c=100.0,
+    )
+    assert result.model.c == pytest.approx(-4.183e-12, abs=1e-23)
+    assert result.model.r0_ohms == pytest.approx(100.0, abs=1e-12)
+    assert result.model.minimum_temperature_c == 0.0
+    assert result.evidence.observations == observations
+    assert result.evidence.max_absolute_residual_ohms < 1e-12
+    assert result.evidence.chi_squared == pytest.approx(0.0, abs=1e-20)
+
+
 def test_fit_callendar_van_dusen_supports_fixed_r0() -> None:
     source = CallendarVanDusenRTDModel(
         r0_ohms=100.02,

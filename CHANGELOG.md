@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+* `fit_callendar_van_dusen()` now requires a supplied or fitted `c` when any observation or part of the declared model range falls below 0 °C. Previously, narrowing the range could silently treat a missing `c` as zero and bias the fit. An explicit `c=0.0` remains valid.
 * Calibration planners now use the selected design's original QR factor to locate and evaluate full-range uncertainty peaks. This prevents rounding in the coefficient covariance from hiding a worst-case endpoint or shifting an interior peak.
 * Polynomial calibration fits now reuse their weighted QR factor to propagate resistance and temperature uncertainty. This prevents strongly correlated coefficients from producing a false zero or a distorted uncertainty. The public covariance matrix remains in the fitted model's reference basis.
 * Release checks now exercise tabulated model reconstruction and all three calibration planners after installing each distribution. The test suite runs Learn Python examples in page order, including the corrected self-heating and resistance-reader examples.

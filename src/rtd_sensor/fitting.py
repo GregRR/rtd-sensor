@@ -975,7 +975,9 @@ def _cvd_resistance_unchecked(
 ) -> float:
     ratio = 1.0 + a * temperature_c + b * temperature_c**2
     if temperature_c < 0.0:
-        ratio += (0.0 if c is None else c) * _cvd_c_basis(temperature_c)
+        if c is None:
+            raise RTDFitError("C is required to evaluate a residual below 0 °C")
+        ratio += c * _cvd_c_basis(temperature_c)
     return r0_ohms * ratio
 
 
@@ -1075,7 +1077,9 @@ def fit_callendar_van_dusen(
     The requested parameters are estimated only when the supplied temperatures
     identify the corresponding CVD basis functions with acceptable conditioning.
     Parameters not listed in ``fit_parameters`` must be supplied as fixed values,
-    except ``C`` may be omitted for a wholly non-negative declared model range.
+    except ``c`` may be omitted when all observations and the entire declared
+    model range are at or above 0 °C. Narrowing the model range keeps every
+    observation in the fit.
 
     The modern CVD equation is algebraically linearized for least squares. When
     ``R0`` is fitted, shape coefficients are estimated internally as ``R0*A``,
@@ -1102,7 +1106,8 @@ def fit_callendar_van_dusen(
     """
 
     # Source: Pearce et al. (2022), Appendix 1, for the modern CVD form
-    # R(t) = R0[1 + A*t + B*t^2 + C*(t-100)*t^3] below 0 °C, with C=0 above 0 °C.
+    # R(t) = R0[1 + A*t + B*t^2 + C*(t-100)*t^3] below 0 °C.
+    # The C term vanishes at and above 0 °C regardless of the coefficient.
     fitted_parameter_names = _validate_cvd_fit_parameters(fit_parameters)
     fitted_parameter_set = set(fitted_parameter_names)
 
@@ -1130,16 +1135,14 @@ def fit_callendar_van_dusen(
             f"requires at least {len(fitted_parameter_names)} distinct calibration "
             "temperatures"
         )
-    if "c" in fitted_parameter_set and not any(
-        temperature < 0.0 for temperature in distinct_temperatures
-    ):
+    observed_minimum_c = min(distinct_temperatures)
+    observed_maximum_c = max(distinct_temperatures)
+    if "c" in fitted_parameter_set and observed_minimum_c >= 0.0:
         raise RTDFitError(
             "Fitting C requires at least one negative-temperature calibration "
             "observation"
         )
 
-    observed_minimum_c = min(distinct_temperatures)
-    observed_maximum_c = max(distinct_temperatures)
     explicit_range = (
         minimum_temperature_c is not None or maximum_temperature_c is not None
     )
@@ -1199,7 +1202,12 @@ def fit_callendar_van_dusen(
                 )
             fixed_values[parameter] = None
             continue
-        if parameter == "c" and supplied is None and minimum_c >= 0.0:
+        if parameter == "c" and supplied is None:
+            if observed_minimum_c < 0.0 or minimum_c < 0.0:
+                raise ValueError(
+                    "A fixed value for c is required when it is not fitted and "
+                    "the observations or model range include temperatures below 0 °C"
+                )
             fixed_values[parameter] = None
             continue
         if supplied is None:

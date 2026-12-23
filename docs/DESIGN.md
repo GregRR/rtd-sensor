@@ -687,10 +687,10 @@ outside what the retained evidence and caller-declared range justify.
 
 The custom-CVD fitting milestone adds
 `rtd_sensor.fitting.fit_callendar_van_dusen()`. The caller explicitly names the
-subset of `r0_ohms`, `a`, `b`, and `c` to estimate; every parameter not fitted must
-be supplied as a fixed value, except `C` may be absent for a wholly non-negative
-declared range where the CVD `C` term is unused. This explicit parameter-selection
-contract prevents the package from silently fitting an over-parameterized model.
+subset of `r0_ohms`, `a`, `b`, and `c` to estimate and supplies fixed values for
+the remaining parameters. The only exception is `c`, which may be omitted
+when **both** the minimum observation temperature and the lower bound of the
+declared model range are at or above 0 °C.
 
 The implementation uses the modern CVD form documented by Pearce et al. (2022),
 Appendix 1:
@@ -699,6 +699,22 @@ Appendix 1:
 R(T) = R0 [1 + A*T + B*T^2 + C*(T-100)*T^3]   for T < 0 °C
 R(T) = R0 [1 + A*T + B*T^2]                    for T >= 0 °C
 ```
+
+The observation span determines which branches enter the least-squares
+system and residuals. The declared range determines which branches the
+returned model must support. Narrowing that range keeps every observation
+in the fit. If either span includes a temperature below 0 °C, the fitter
+requires a fixed or estimated `C` before constructing the design matrix.
+With only nonnegative observations, a model extending below zero therefore
+requires a fixed `C`. An explicit `c=0.0` is a valid physical assumption.
+Omitting the coefficient never selects that assumption.
+
+For example, take exact IEC Pt100 observations at −150, 0 and 100 °C and
+fit only `R0` for use from 0 to 100 °C. With fixed IEC `A` and `B`, the
+unweighted estimate is `sum(rho_i R_i) / sum(rho_i²)`, where `rho_i` is
+the bracketed expression at each observation. Using the IEC coefficient
+`C = −4.183e−12 °C⁻⁴` recovers 100 Ω. Setting `C = 0` changes the −150 °C
+row and gives about 99.954061 Ω, affecting the entire returned range.
 
 When `R0` is among the fitted parameters, the least-squares problem is solved in
 the algebraically linearized parameter basis `(R0, R0*A, R0*B, R0*C)` for the

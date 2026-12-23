@@ -102,8 +102,9 @@ fit = fitting.fit_callendar_van_dusen(
 model = fit.model
 ```
 
-Parameters omitted from `fit_parameters` are fixed inputs and must be supplied
-explicitly, except `C` may remain absent for a wholly non-negative model range.
+Supply fixed values for parameters omitted from `fit_parameters`. You may
+leave out `c` only when all observations and the entire declared model range
+are at or above 0 °C.
 Fitting `C` requires negative-temperature data. The fitter checks rank and scaled
 conditioning before returning a model, and its covariance is reported in the
 public `R0`, `A`, `B`, `C` parameter basis.

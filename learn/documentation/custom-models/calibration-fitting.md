@@ -239,6 +239,12 @@ negative-temperature observation because its basis term is zero at and above
 0 °C. You can also fit a subset while holding other values fixed—for example,
 fit `A` and `B` while using a previously characterized `R0`.
 
+Narrowing the model range keeps all observations in the fit. For example,
+if you include a reading at −50 °C but plan to use the model only from
+0 to 100 °C, the −50 °C reading still depends on `C`. Supply `c` or include
+`"c"` in `fit_parameters`. If you have only nonnegative readings and the
+model must cover temperatures below zero, supply a fixed `c`.
+
 Internally, a joint `R0/A/B/C` fit uses the exact algebraic linearization
 `(R0, R0*A, R0*B, R0*C)` and then transforms the coefficient estimates back into the public CVD parameter
 basis. When `R0` and shape coefficients are fitted jointly, the public

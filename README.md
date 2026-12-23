@@ -275,7 +275,9 @@ calibrated_probe = CallendarVanDusenRTDModel(
 
 Custom coefficient models must declare their valid temperature range. `C` may be omitted only when that range is entirely at or above 0 °C. The model validates that the supplied curve remains finite, positive-resistance, and strictly increasing over the interval required for conversion. Custom coefficients are not automatically described as IEC 60751 compliant; `coefficient_source` can retain a calibration-certificate or manufacturer reference alongside the model.
 
-For calibration observations rather than an already-supplied coefficient set, `fitting.fit_callendar_van_dusen()` can estimate an explicit requested subset of `r0_ohms`, `a`, `b`, and `c` while treating the remaining parameters as fixed inputs. The fitter rejects rank-deficient or severely ill-conditioned parameter combinations, retains the scaled-system condition diagnostic, and transforms fitted covariance back into the public CVD parameter basis. Fitting `C` requires negative-temperature calibration data because that term is identically zero at and above 0 °C.
+`fitting.fit_callendar_van_dusen()` can estimate a requested subset of `r0_ohms`, `a`, `b`, and `c` from calibration observations while treating the remaining parameters as fixed inputs. Supply or fit `c` if any observation or any part of the declared model range falls below 0 °C. Fitting `c` requires negative-temperature data because its term vanishes at and above 0 °C.
+
+The fitter rejects rank-deficient or severely ill-conditioned parameter combinations, retains the scaled-system condition diagnostic, and transforms fitted covariance back into the public CVD parameter basis.
 
 ## Generic polynomial RTD models
 

@@ -102,10 +102,14 @@ fit_callendar_van_dusen(
 ) -> CallendarVanDusenFitResult
 ```
 
-Fits an explicitly requested subset of `r0_ohms`, `a`, `b`, and `c`. Any
-parameter not fitted must be supplied as a fixed value, except `c` may be omitted
-for a wholly non-negative model range. The fitting system is algebraically
-linearized and column-scaled before Householder QR. Rank deficiency and severe
+Fits an explicitly requested subset of `r0_ohms`, `a`, `b`, and `c`. Supply fixed
+values for the remaining parameters. You may omit `c` only when all observations
+and the entire declared model range are at or above 0 °C. Otherwise a missing
+`c` raises `ValueError` unless you include `"c"` in `fit_parameters`. Use
+`c=0.0` to specify zero explicitly.
+
+The fitting system is algebraically linearized and column-scaled before
+Householder QR. Rank deficiency and severe
 scaled-system ill-conditioning are rejected as non-identifiable parameter fits.
 
 Fitting `c` requires at least one negative-temperature observation because the CVD
