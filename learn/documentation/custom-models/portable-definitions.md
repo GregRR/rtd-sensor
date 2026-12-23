@@ -27,6 +27,12 @@ the valid range, and the loader rejects duplicate or unordered rows.
 
 ## Serialize a model
 
+Use a concrete model from `rtd_sensor.models` or the supported `model`
+returned by a fit. Exporting a subclass raises `TypeError`, even if it
+inherits all its methods. If you intend to export the underlying standard
+curve, construct that model explicitly. Metadata cannot preserve custom
+conversion or sensitivity methods.
+
 ```python
 from rtd_sensor import portable
 from rtd_sensor.models import IEC60751RTDModel

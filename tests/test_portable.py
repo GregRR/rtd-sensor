@@ -38,6 +38,7 @@ def _assert_behavior_matches(
     reconstructed: portable.PortableRTDModel,
     temperatures_c: list[float],
 ) -> None:
+    assert type(reconstructed) is type(original)
     for temperature_c in temperatures_c:
         original_resistance = original.celsius_to_resistance(temperature_c)
         reconstructed_resistance = reconstructed.celsius_to_resistance(temperature_c)
@@ -46,6 +47,12 @@ def _assert_behavior_matches(
             reconstructed_resistance
         )
         assert reconstructed_temperature == pytest.approx(temperature_c, abs=1e-10)
+        assert reconstructed.resistance_sensitivity_ohms_per_celsius(
+            temperature_c
+        ) == original.resistance_sensitivity_ohms_per_celsius(temperature_c)
+        assert reconstructed.temperature_sensitivity_celsius_per_ohm(
+            temperature_c
+        ) == original.temperature_sensitivity_celsius_per_ohm(temperature_c)
 
 
 def test_characterized_iec_model_round_trip_preserves_behavior_and_range() -> None:
@@ -346,6 +353,44 @@ def test_tabulated_loader_rejects_invalid_intervals(
 def test_unsupported_model_is_rejected_by_serializer() -> None:
     with pytest.raises(TypeError, match="Portable model definitions support"):
         portable.model_to_portable_definition(object())  # type: ignore[arg-type]
+
+
+def test_serializer_rejects_overridden_behavior_even_with_metadata() -> None:
+    class SeriesPair(IEC60751RTDModel):
+        """Two identical elements at the same temperature, with R0 per element."""
+
+        def celsius_to_resistance(self, temperature_c: float) -> float:
+            return 2 * super().celsius_to_resistance(temperature_c)
+
+        def resistance_to_celsius(self, resistance_ohms: float) -> float:
+            return super().resistance_to_celsius(resistance_ohms / 2)
+
+        def resistance_sensitivity_ohms_per_celsius(
+            self, temperature_c: float
+        ) -> float:
+            return 2 * super().resistance_sensitivity_ohms_per_celsius(temperature_c)
+
+        def temperature_sensitivity_celsius_per_ohm(
+            self, temperature_c: float
+        ) -> float:
+            return super().temperature_sensitivity_celsius_per_ohm(temperature_c) / 2
+
+    pair = SeriesPair(r0_ohms=100)
+    single = IEC60751RTDModel(r0_ohms=pair.r0_ohms)
+    assert pair.celsius_to_resistance(0) == 200
+    assert pair.resistance_to_celsius(200) == 0
+    assert single.celsius_to_resistance(0) == 100
+    assert pair.resistance_sensitivity_ohms_per_celsius(0) == (
+        2 * single.resistance_sensitivity_ohms_per_celsius(0)
+    )
+    assert pair.temperature_sensitivity_celsius_per_ohm(0) == (
+        single.temperature_sensitivity_celsius_per_ohm(0) / 2
+    )
+    with pytest.raises(TypeError, match="subclasses"):
+        portable.model_to_portable_definition(pair, metadata={"series_count": 2})
+
+    # The caller can explicitly export the supported single-element model.
+    assert _round_trip(single).model.celsius_to_resistance(0) == 100
 
 
 def test_loader_rejects_non_mapping_input() -> None:

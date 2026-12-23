@@ -169,6 +169,10 @@ assert loaded.model.r0_ohms == 100.017
 assert loaded.metadata["source"] == "calibration record 2026-08"
 ```
 
+The Python serializer requires an exact instance of a supported model class.
+Subclasses raise `TypeError` because version 1 has no way to encode Python
+method overrides. This restriction leaves the artifact format unchanged.
+
 The loader rejects unsupported format versions, unknown model kinds, unknown
 behavior-changing fields, invalid characteristic IDs, and numerically invalid
 model definitions instead of guessing at their meaning.

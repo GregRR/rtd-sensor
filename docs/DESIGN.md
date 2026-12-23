@@ -2783,6 +2783,21 @@ mirrors this boundary:
   `portable/v1/model-definition.schema.json`. Runtime loading remains dependency-free
   and does not require the development-only `jsonschema` package.
 
+The Python serializer accepts only exact instances of the five classes in
+`PortableRTDModel`. The type alias also admits subclasses during static type
+checking, so each serialization branch checks the concrete class at runtime.
+All model subclasses raise `TypeError`, including those that currently
+inherit every method. The v1 loader reconstructs only the package's concrete
+implementations. Neither class names nor metadata establish that another
+implementation has the same conversion and sensitivity functions.
+
+For example, a subclass representing two identical Pt100 elements in series
+can retain `r0_ohms=100` per element while doubling resistance and `dR/dT`
+and halving `dT/dR`. Exporting just the inherited fields would turn 200 Ω
+at 0 °C into 100 Ω after reconstruction. This check applies at export and
+leaves the v1 schema and existing artifacts unchanged. An existing artifact
+contains no record of any overrides lost during an earlier export.
+
 Human-readable model names and Python-specific `coefficient_source` fields are not
 implicitly serialized because they may contain physical-probe identity or local
 application context. Callers may copy appropriate application-neutral provenance

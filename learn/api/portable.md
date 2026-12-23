@@ -31,6 +31,10 @@ model_to_portable_definition(
 ) -> dict[str, object]
 ```
 
+Pass an instance of one of the five concrete classes listed above.
+The serializer raises `TypeError` for subclasses and other unsupported
+types. Format version 1 cannot reconstruct Python method overrides.
+
 For a table, `definition` contains `points` in source order and
 `interpolation_method="linear"`. Pass any `table_source` or `source_precision`
 notes you want to share in `metadata`.

@@ -69,10 +69,16 @@ def model_to_portable_definition(
 ) -> dict[str, object]:
     """Return a JSON-compatible portable definition for a supported model.
 
+    Format version 1 reconstructs the concrete classes in ``PortableRTDModel``.
+    It cannot represent behavior supplied by a Python subclass.
+
     Human-readable model names and implementation-specific provenance fields
     are not copied automatically into ``metadata``.  Callers may provide
     application-neutral provenance explicitly when it should travel with the
     numerical definition.
+
+    Raises:
+        TypeError: If the model is a subclass or another unsupported type.
     """
 
     model_kind, definition = _definition_from_model(model)
@@ -162,7 +168,9 @@ def model_from_portable_definition(
 
 
 def _definition_from_model(model: PortableRTDModel) -> tuple[str, dict[str, object]]:
-    if isinstance(model, IEC60751RTDModel):
+    # Only the exact classes reconstructed by the loader have defined v1
+    # behavior. A subclass can change conversions without changing any fields.
+    if type(model) is IEC60751RTDModel:
         return (
             "characteristic_model",
             {
@@ -173,7 +181,7 @@ def _definition_from_model(model: PortableRTDModel) -> tuple[str, dict[str, obje
             },
         )
 
-    if isinstance(model, CallendarVanDusenRTDModel):
+    if type(model) is CallendarVanDusenRTDModel:
         definition: dict[str, object] = {
             "reference_resistance_ohms": model.r0_ohms,
             "a": model.a,
@@ -185,7 +193,7 @@ def _definition_from_model(model: PortableRTDModel) -> tuple[str, dict[str, obje
             definition["c"] = model.c
         return "callendar_van_dusen", definition
 
-    if isinstance(model, PolynomialRTDModel):
+    if type(model) is PolynomialRTDModel:
         return (
             "polynomial",
             {
@@ -197,7 +205,7 @@ def _definition_from_model(model: PortableRTDModel) -> tuple[str, dict[str, obje
             },
         )
 
-    if isinstance(model, PiecewisePolynomialRTDModel):
+    if type(model) is PiecewisePolynomialRTDModel:
         return (
             "piecewise_polynomial",
             {
@@ -219,7 +227,7 @@ def _definition_from_model(model: PortableRTDModel) -> tuple[str, dict[str, obje
             },
         )
 
-    if isinstance(model, TabulatedRTDModel):
+    if type(model) is TabulatedRTDModel:
         return (
             "tabulated",
             {
@@ -235,9 +243,10 @@ def _definition_from_model(model: PortableRTDModel) -> tuple[str, dict[str, obje
         )
 
     raise TypeError(
-        "Portable model definitions support IEC60751RTDModel, "
+        "Portable model definitions support only exact instances of IEC60751RTDModel, "
         "CallendarVanDusenRTDModel, PolynomialRTDModel, "
-        "PiecewisePolynomialRTDModel, and TabulatedRTDModel"
+        "PiecewisePolynomialRTDModel, and TabulatedRTDModel. "
+        "Format version 1 cannot reconstruct model subclasses."
     )
 
 

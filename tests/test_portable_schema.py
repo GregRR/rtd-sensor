@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -121,6 +122,17 @@ def test_serialized_portable_models_validate_against_schema(
     )
 
     _validator().validate(artifact)
+
+
+@pytest.mark.parametrize("model", _models(), ids=lambda model: type(model).__name__)
+def test_portable_support_is_not_inherited(model: portable.PortableRTDModel) -> None:
+    # Even a subclass with the same name, inputs and methods has no v1 kind.
+    base = type(model)
+    derived = type(base.__name__, (base,), {})
+    inputs = {f.name: getattr(model, f.name) for f in fields(model) if f.init}
+    instance = derived(**inputs)
+    with pytest.raises(TypeError, match="subclasses"):
+        portable.model_to_portable_definition(instance)
 
 
 @pytest.mark.parametrize(
