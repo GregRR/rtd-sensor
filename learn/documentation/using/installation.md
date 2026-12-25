@@ -60,6 +60,29 @@ from rtd_sensor import pt100
 Use the hyphenated name `rtd-sensor` only with the installer. Python import
 names cannot contain a hyphen.
 
+## Static type checking
+
+Starting with 0.9.0, `rtd-sensor` ships inline annotations and a `py.typed`
+marker. A type checker such as mypy can read the installed signatures without a
+separate stub package. For example, it can check that a built-in module meets
+the same `RTDModel` requirements as a custom sensor model.
+
+```python
+from rtd_sensor import pt100
+from rtd_sensor.models import RTDModel
+
+
+def convert_reading(model: RTDModel, resistance_ohms: float) -> float:
+    return model.resistance_to_celsius(resistance_ohms)
+
+
+temperature_c = convert_reading(pt100, 100.0)
+```
+
+A type checker can flag assigning this result to a variable declared as
+`str`. Both resistance and temperature use `float`, so check units separately.
+The selected model still validates the measurement range at runtime.
+
 ## Verify your Python version
 
 ```console

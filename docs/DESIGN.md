@@ -96,6 +96,24 @@ The public `rtd_sensor.models.RTDModel` protocol defines the common numerical be
 
 The narrower `rtd_sensor.uncertainty.RTDUncertaintyModel` protocol is retained for uncertainty-only callers. `RTDModel` includes that narrower behavior rather than replacing it with a broader requirement that would break third-party uncertainty integrations.
 
+#### Installed type information
+
+The Python distribution publishes the existing inline annotations through
+PEP 561. An empty `rtd_sensor/py.typed` marker lets type checkers discover them
+after installation. The `Typing :: Typed` classifier advertises this support in
+package metadata. Keeping signatures alongside the implementation avoids a
+second set of declarations in stub files. Type checkers are development tools
+and add no runtime dependencies.
+
+Review changes to public annotations for downstream compatibility, including
+the methods required of structural models and readers. A narrower input type
+can break a checked application even when the runtime still accepts its input.
+The annotations describe the recommended static interface. For example,
+some numerical inputs annotated as `float` also accept float-convertible
+objects at runtime. Type checking alone cannot distinguish ohms from degrees
+Celsius, establish finiteness or check the selected model's domain. Runtime
+validation remains responsible for numerical constraints.
+
 ### 3.4 Simulation as a first-class use case
 
 Temperature-to-resistance conversion is part of the supported public API, not merely an internal helper. It enables application testing without attached hardware.
@@ -3229,12 +3247,21 @@ walkthrough can import its downloadable script from the page directory.
 Failures point to the original Markdown file and line. These checks run
 in the supported Python test matrix.
 
-The release workflow also installs the wheel and source distribution in
-separate clean environments on the minimum and maximum supported Python
-versions. It runs `tests/test_release_smoke.py` in isolated mode and verifies
-the interpreter, distribution version and imported package location.
-The same public API checks run under pytest. They require only the standard
-library and `rtd-sensor`.
+`tests/check_distributions.py` checks the typing marker in both archives and
+installs each artifact in a separate clean environment. CI runs these checks
+on every supported Python version and the release workflow repeats them on
+the minimum and maximum versions. The helper runs `tests/test_release_smoke.py`
+in isolated mode to verify the interpreter, distribution version, classifier,
+imported package location, installed marker and public API behavior. The
+runtime checks require only the standard library and `rtd-sensor`.
+
+Checking the source tree alone can hide missing typing information. The
+helper copies `tests/typing_consumer.py` outside the checkout, clears import
+path overrides and runs the locked development mypy against the installed
+interpreter. Exact type assertions check conversion, fitting and design
+results. Protocol assignments exercise built-in and external implementations.
+Strict checking rejects unexpected `Any` expressions and reports unused
+error-specific ignores if an invalid assignment or model becomes accepted.
 
 For the calibration check, reconstruct a synthetic table through JSON with
 `R(T) = 100 + T` on `[−1, 1]` and use its unit inverse sensitivity in all

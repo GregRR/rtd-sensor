@@ -33,6 +33,8 @@ def _verify_installation() -> None:
         raise SystemExit(
             f"Installed version {distribution.version} differs from {expected_version}"
         )
+    if "Typing :: Typed" not in distribution.metadata.get_all("Classifier", []):
+        raise SystemExit("Installed distribution lacks the Typing :: Typed classifier")
     installed = Path(str(distribution.locate_file("rtd_sensor/__init__.py"))).resolve()
     if installed != Path(rtd_sensor.__file__).resolve() or not installed.is_relative_to(
         Path(sys.prefix).resolve()
@@ -40,6 +42,11 @@ def _verify_installation() -> None:
         raise SystemExit(f"Unexpected package path: {rtd_sensor.__file__}")
     if importlib.util.find_spec("rtd") is not None:
         raise SystemExit("Legacy rtd import package is unexpectedly present")
+
+
+def test_inline_typing_marker() -> None:
+    marker = Path(rtd_sensor.__file__).with_name("py.typed")
+    assert marker.is_file() and marker.read_bytes() == b""
 
 
 def test_public_api_smoke() -> None:
@@ -119,5 +126,6 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Release smoke checks require enabled assertions")
     _verify_installation()
+    test_inline_typing_marker()
     test_public_api_smoke()
     test_portable_table_and_calibration_planning()

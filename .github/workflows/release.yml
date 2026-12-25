@@ -86,25 +86,10 @@ jobs:
       - name: Build distributions without uv source overrides
         run: uv build --no-sources
 
-      - name: Smoke-test built distributions in clean environments
+      - name: Check installed APIs and typing for both distributions
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: |
-          test "$(find dist -maxdepth 1 -type f -name '*.whl' | wc -l)" -eq 1
-          test "$(find dist -maxdepth 1 -type f -name '*.tar.gz' | wc -l)" -eq 1
-
-          index=0
-          for artifact in dist/*.whl dist/*.tar.gz; do
-            for python_version in 3.11 3.14; do
-              env_dir=".release-smoke-${python_version}-${index}"
-              uv venv --python "${python_version}" "${env_dir}"
-              uv pip install --python "${env_dir}/bin/python" "${artifact}"
-              SMOKE_PYTHON_VERSION="${python_version}" \
-                "${env_dir}/bin/python" -I tests/test_release_smoke.py
-              rm -rf "${env_dir}"
-            done
-            index=$((index + 1))
-          done
+        run: uv run --locked python tests/check_distributions.py dist 3.11 3.14
 
       - name: Upload distributions for publishing
         uses: actions/upload-artifact@v7

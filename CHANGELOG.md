@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+* Published the existing inline Python annotations with a PEP 561 `py.typed` marker. CI and release checks now verify static typing against clean installations of both the wheel and source distribution.
 * Added a downloadable Learn Playground experiment comparing Pt1000 and two Ni1000 curves. It shows how a second measurement can separate nominal models and how a small reference-resistance change can mislead.
 * Extended portable format version 1 with `tabulated` models. Ordered source points and linear interpolation reproduce the table's conversion range and one-sided sensitivities.
 * Added binary64 conformance fixtures and vectors for tabulated models. The independent C11 consumer checks table validity, exact rows, interpolation, inverse conversion, range errors and both local sensitivities.

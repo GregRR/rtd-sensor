@@ -220,6 +220,8 @@ Then verify:
 - [ ] wheel/source contents contain expected package files and no unintended
       local/generated material;
 - [ ] package metadata inside the artifact is correct;
+- [ ] both Python archives include the `py.typed` marker and both installations
+      advertise `Typing :: Typed` and pass the strict consumer check;
 - [ ] the conformance ZIP and `.sha256` sidecar were produced;
 - [ ] the conformance ZIP contains exactly the manifest and files named by it;
 - [ ] the conformance manifest records the intended package version and stable
@@ -238,19 +240,18 @@ installed distribution rather than the source checkout:
       tabulated portable round trips, and all three calibration planners,
       are importable and usable.
 
-The release workflow runs `tests/test_release_smoke.py` for each distribution
-on Python 3.11 and 3.14. To repeat a check from the repository root, set
-`RELEASE_TAG` to the intended tag, `SMOKE_PYTHON_VERSION` to the expected
-major and minor version, and `SMOKE_PYTHON` to the clean environment's
-interpreter after installing the artifact.
+To repeat the release checks for both distributions from the repository
+root, set `RELEASE_TAG` to the intended tag and run the following command.
 
 ```bash
-RELEASE_TAG="${RELEASE_TAG:?}" SMOKE_PYTHON_VERSION="${SMOKE_PYTHON_VERSION:?}" \
-  "${SMOKE_PYTHON:?}" -I tests/test_release_smoke.py
+RELEASE_TAG="${RELEASE_TAG:?}" uv run --locked python tests/check_distributions.py dist 3.11 3.14
 ```
 
-Isolated mode ignores `PYTHONPATH`. The script also checks that the imported
-package belongs to the installation in that environment.
+The helper creates a clean environment for each artifact and Python version.
+It runs `tests/test_release_smoke.py` in isolated mode and verifies that the
+import belongs to that installation. It also checks `tests/typing_consumer.py`
+outside the checkout with the locked development mypy, using the installed
+interpreter for package discovery. Any failure blocks publication.
 
 ## 7. User-facing installation and quickstart test
 

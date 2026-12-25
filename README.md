@@ -105,6 +105,10 @@ python -m pip install rtd-sensor
 
 The distribution name uses a hyphen (`rtd-sensor`), while the Python import package uses an underscore (`rtd_sensor`).
 
+Starting with 0.9.0, the package includes inline type annotations and a
+PEP 561 `py.typed` marker. Type checkers can use the installed API directly
+without a separate stub package.
+
 ## Basic usage
 
 ```python

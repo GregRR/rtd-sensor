@@ -71,6 +71,11 @@ jobs:
       - name: Check conformance release integrity
         run: uv run --locked python -m rtd_sensor._conformance_release --check
 
+      - name: Check installed APIs and typing for both distributions
+        run: |
+          uv build --no-sources
+          uv run --locked python tests/check_distributions.py dist "${{ matrix.python-version }}"
+
       - name: Check tracked files for whitespace errors
         run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
 

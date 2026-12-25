@@ -20,7 +20,7 @@ temperature in °C → RTD model → expected resistance in ohms
 
 The pages in this section cover the package features most users need first.
 
-- [Installation](installation.md) — install on Python 3.11+ and understand package/import naming.
+- [Installation](installation.md) — install on Python 3.11+, check package and import names, and use the included type annotations.
 - [Temperature ↔ resistance](conversion.md) — scalar conversion in both directions.
 - [Valid ranges and errors](ranges-errors.md) — what happens at boundaries and with invalid input.
 - [Sensitivity](sensitivity.md) — understand how much resistance changes per degree and vice versa.
