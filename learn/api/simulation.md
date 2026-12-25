@@ -34,6 +34,23 @@ SUPPORTED_RTD_TYPES: tuple[RTDType, ...]
 
 Pt100 is the default `rtd_type` for simulation readers.
 
+## Reader settings
+
+**Changed in 0.9.0** — Sequence data and the random seed are read-only after
+construction. Numeric settings that can change use the same validation as the
+constructor. The constructor signatures are unchanged.
+
+| Reader | Read-only settings | Adjustable settings |
+| --- | --- | --- |
+| `FixedResistanceReader` | `rtd_type` | `resistance_ohms` |
+| `ResistanceSequenceReader` | `rtd_type`, `readings_ohms` | `repeat` |
+| `TemperatureSequenceReader` | `rtd_type`, `temperatures_c` | `repeat` |
+| `NoisyTemperatureReader` | `rtd_type`, `seed` | `temperature_c`, `noise_standard_deviation_c` |
+
+Assigning a read-only setting or deleting a public setting raises
+`AttributeError`. Use a new reader to change a read-only setting. Rejected
+updates leave the previous value and the stream position intact.
+
 ## `FixedResistanceReader`
 
 **Introduced in:** project release 0.1.0 (`pt100-core`); current
@@ -45,6 +62,9 @@ FixedResistanceReader(
     rtd_type: str = "pt100",
 )
 ```
+
+Assign a new `resistance_ohms` to change subsequent readings. The selected
+RTD model must accept the resistance.
 
 ## `ResistanceSequenceReader`
 
@@ -59,8 +79,10 @@ ResistanceSequenceReader(
 )
 ```
 
-`read_resistance_ohms()` raises `StopIteration` when a non-repeating sequence is
-exhausted.
+Both sequence readers store their inputs as immutable tuples of floats.
+Changing `repeat` preserves the current position. When exhausted,
+`read_resistance_ohms()` restarts at the first entry if `repeat` is true
+and raises `StopIteration` otherwise.
 
 ## `TemperatureSequenceReader`
 
@@ -90,7 +112,10 @@ NoisyTemperatureReader(
 ```
 
 Gaussian noise is applied in the temperature domain before conversion to ideal
-RTD resistance.
+RTD resistance. The mean `temperature_c` must lie within the selected model's
+range. The standard deviation must be finite and nonnegative. Changing either
+setting preserves the random stream. A sample outside the model range raises
+`RTDOutOfRangeError` and consumes that draw.
 
 ## Compatibility re-exports
 

@@ -353,6 +353,45 @@ remains the default for backward compatibility.
 
 A reader that declares an RTD type establishes a model-identity invariant: its declared type must not diverge from the model used to validate or generate its resistance values. Built-in readers therefore keep `rtd_type` read-only after construction. `read_temperature_celsius()` also rejects an explicit RTD type that conflicts with a model-aware reader's declaration. Generic readers that expose only resistance remain supported; callers may select their RTD type explicitly, and untyped readers still default to Pt100 for backward compatibility.
 
+#### Reader configuration and reproducibility
+
+A reader's public settings must describe the stream it actually generates.
+Settings that select the model, define the sequence or initialize the random
+generator are fixed at construction. Adjustments to the current operating point
+take effect on subsequent reads. No public setting may be deleted.
+
+| Reader | Fixed at construction | Adjustable during use |
+| --- | --- | --- |
+| `FixedResistanceReader` | `rtd_type` | `resistance_ohms` |
+| `ResistanceSequenceReader` | `rtd_type`, `readings_ohms` | `repeat` |
+| `TemperatureSequenceReader` | `rtd_type`, `temperatures_c` | `repeat` |
+| `NoisyTemperatureReader` | `rtd_type`, `seed` | `temperature_c`, `noise_standard_deviation_c` |
+
+Both sequence readers retain a tuple of normalized floats. Mutating the input
+list cannot change either the public tuple or the readings. The resistance
+reader uses that tuple directly. The temperature reader computes resistances
+once from its retained temperatures. Both use the same position and exhaustion
+logic. Changing `repeat` preserves the next position. At exhaustion the next
+read either wraps to the first entry or raises `StopIteration`, according to
+the current setting.
+
+Construction and later assignments use the same numerical validation. The
+selected model checks the fixed resistance and the mean temperature against
+its domain. The noise standard deviation must be finite and nonnegative.
+Each assignment validates the normalized float before replacing the previous
+value. A failed assignment preserves the setting and consumes no random draw.
+
+The seed describes the initial generator state. Changing the mean or standard
+deviation continues the same random stream. To reproduce a run, use a new
+reader with the same model, integer seed and settings, and apply changes at
+the same sample positions. A seed alone cannot describe a run with changing
+settings. Each read draws a Gaussian temperature before model conversion,
+including at zero standard deviation. A draw outside the model domain consumes
+that draw and propagates the range error. Clipping would concentrate probability
+at the endpoints and resampling would truncate the distribution.
+
+#### Built-in model selection
+
 Built-in simulation identities are registered with their internal `RTDModel` definitions and exposed through one immutable identity-to-model registry. Simulation must consume that registry rather than maintain a second sensor list. This keeps conversion support and simulation identity from drifting apart as new verified characteristics are added. `simulation.SUPPORTED_RTD_TYPES` is generated from the same registry.
 
 `simulation.RTDType` is intentionally a string alias rather than a closed `Literal[...]` union. Python's static type system cannot derive a literal union from the runtime registry, so retaining both would recreate two sources of truth. Runtime model selection remains strict: a string not present in the built-in registry raises `ValueError`. There is no public runtime registration/plugin API at this stage; the registry represents the package's verified built-in characteristics only.

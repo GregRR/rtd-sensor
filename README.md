@@ -785,6 +785,11 @@ For new hardware/application composition, prefer `measurement.read_temperature_c
 
 Built-in model-aware readers keep their RTD identity fixed after construction. If a reader declares `rtd_type="pt1000"`, passing a conflicting explicit `rtd_type="pt100"` to `read_temperature_celsius()` raises `ValueError` instead of silently interpreting the resistance with the wrong model. Supplying the same explicit type remains valid. `RTDType` remains a string alias because Python cannot derive a static `Literal[...]` union from the runtime registry; unsupported strings are still rejected strictly at runtime.
 
+Sequence readers keep immutable tuples of their input values. Changing `repeat`
+preserves the current position. Fixed resistance, mean temperature and noise
+standard deviation can be adjusted during a run and are validated on assignment.
+To change the sequence or random seed, create a new reader.
+
 ## Development setup
 
 The project supports Python 3.11 and later, develops primarily on Python 3.14,

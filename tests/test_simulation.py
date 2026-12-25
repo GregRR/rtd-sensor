@@ -3,10 +3,22 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import math
+import random
+from decimal import Decimal
 
 import pytest
 
-from rtd_sensor import ni120, ni1000, ni1000_tk5000, pt100, pt500, pt1000, simulation
+from rtd_sensor import (
+    catalog,
+    ni120,
+    ni1000,
+    ni1000_tk5000,
+    pt100,
+    pt500,
+    pt1000,
+    simulation,
+)
+from rtd_sensor.exceptions import RTDOutOfRangeError
 
 _CONFLICTING_RTD_TYPE_PAIRS = tuple(
     (declared_type, explicit_type)
@@ -598,8 +610,6 @@ def test_deleting_identity_cannot_redirect_conversion() -> None:
 
 
 def test_noisy_reader_accepts_decimal_temperature() -> None:
-    from decimal import Decimal
-
     reader = simulation.NoisyTemperatureReader(
         Decimal("25"),  # type: ignore[arg-type]
         noise_standard_deviation_c=0.0,
@@ -620,3 +630,243 @@ def test_temperature_sequence_repeat_is_live_configuration() -> None:
     reader.repeat = False
     with pytest.raises(StopIteration):
         reader.read_resistance_ohms()
+
+
+@pytest.mark.parametrize(
+    "temperatures", [False, True], ids=["resistance", "temperature"]
+)
+def test_sequence_uses_one_immutable_snapshot(temperatures: bool) -> None:
+    source = [Decimal("100.1"), Decimal("101.2")]
+    reader: simulation.TemperatureSequenceReader | simulation.ResistanceSequenceReader
+    if temperatures:
+        reader = simulation.TemperatureSequenceReader(source, repeat=True)  # type: ignore[arg-type]
+        name = "temperatures_c"
+        expected = (
+            pt100.celsius_to_resistance(100.1),
+            pt100.celsius_to_resistance(101.2),
+        )
+    else:
+        reader = simulation.ResistanceSequenceReader(source, repeat=True)  # type: ignore[arg-type]
+        name = "readings_ohms"
+        expected = (100.1, 101.2)
+
+    source[0] = Decimal("125")
+    source.append(Decimal("150"))
+    snapshot = getattr(reader, name)
+    assert snapshot == (100.1, 101.2)
+    assert all(isinstance(value, float) for value in snapshot)
+    assert reader.read_resistance_ohms() == expected[0]
+    with pytest.raises(TypeError):
+        snapshot[0] = 110.0
+    with pytest.raises(AttributeError, match=name):
+        delattr(reader, name)
+    with pytest.raises(AttributeError, match=name):
+        setattr(reader, name, [111.0])
+    source.clear()
+    assert getattr(reader, name) == (100.1, 101.2)
+    assert reader.read_resistance_ohms() == expected[1]
+    assert reader.read_resistance_ohms() == expected[0]
+
+
+@pytest.mark.parametrize(
+    "temperatures", [False, True], ids=["resistance", "temperature"]
+)
+def test_repeat_changes_only_affect_sequence_boundaries(temperatures: bool) -> None:
+    reader = (
+        simulation.TemperatureSequenceReader([0.0, 10.0])
+        if temperatures
+        else simulation.ResistanceSequenceReader(
+            [100.0, pt100.celsius_to_resistance(10.0)]
+        )
+    )
+    assert reader.read_resistance_ohms() == 100.0
+    reader.repeat = True
+    assert reader.read_resistance_ohms() == pt100.celsius_to_resistance(10.0)
+    assert reader.read_resistance_ohms() == 100.0
+    reader.repeat = False
+    assert reader.read_resistance_ohms() == pt100.celsius_to_resistance(10.0)
+    with pytest.raises(StopIteration):
+        reader.read_resistance_ohms()
+    reader.repeat = True
+    assert reader.read_resistance_ohms() == 100.0
+
+
+@pytest.mark.parametrize("seed", [None, 42])
+def test_noisy_reader_seed_cannot_be_replaced_or_deleted(seed: int | None) -> None:
+    reader = simulation.NoisyTemperatureReader(20.0, seed=seed)
+    with pytest.raises(AttributeError, match="seed"):
+        del reader.seed
+    with pytest.raises(AttributeError, match="seed"):
+        reader.seed = 123
+    assert reader.seed == seed
+
+
+def test_mutable_seed_input_cannot_change_recorded_seed_or_stream() -> None:
+    seed = bytearray(b"experiment")
+    reference = random.Random(seed)
+    reader = simulation.NoisyTemperatureReader(25.0, 0.1, seed=seed)  # type: ignore[arg-type]
+    seed.clear()
+    recorded: object = reader.seed
+    assert isinstance(recorded, bytes)
+    assert recorded == b"experiment"
+    assert reader.read_resistance_ohms() == pt100.celsius_to_resistance(
+        reference.gauss(25.0, 0.1)
+    )
+
+
+def test_required_live_settings_cannot_be_deleted() -> None:
+    fixed = simulation.FixedResistanceReader(100.0)
+    noisy = simulation.NoisyTemperatureReader(20.0, 0.1)
+    for reader, name in (
+        (fixed, "resistance_ohms"),
+        (noisy, "temperature_c"),
+        (noisy, "noise_standard_deviation_c"),
+        (simulation.TemperatureSequenceReader([0.0]), "repeat"),
+        (simulation.ResistanceSequenceReader([100.0]), "repeat"),
+    ):
+        original = getattr(reader, name)
+        with pytest.raises(AttributeError, match=name):
+            delattr(reader, name)
+        assert getattr(reader, name) == original
+
+
+def test_temperature_snapshot_and_conversion_use_same_numeric_value() -> None:
+    class ChangingTemperature:
+        calls = 0
+
+        def __float__(self) -> float:
+            self.calls += 1
+            return 25.0 if self.calls == 1 else 900.0
+
+    temperature = ChangingTemperature()
+    sequence = simulation.TemperatureSequenceReader([temperature])  # type: ignore[list-item]
+    assert sequence.temperatures_c == (25.0,)
+    assert sequence.read_resistance_ohms() == pt100.celsius_to_resistance(25.0)
+    assert temperature.calls == 1
+
+    noisy = simulation.NoisyTemperatureReader(ChangingTemperature(), 0.0)  # type: ignore[arg-type]
+    assert noisy.temperature_c == 25.0
+    noisy.temperature_c = ChangingTemperature()  # type: ignore[assignment]
+    assert noisy.temperature_c == 25.0
+    assert noisy.read_resistance_ohms() == pt100.celsius_to_resistance(25.0)
+
+
+@pytest.mark.parametrize("rtd_type", simulation.SUPPORTED_RTD_TYPES)
+def test_live_settings_respect_selected_model_endpoints(rtd_type: str) -> None:
+    model = catalog.get_model(rtd_type)
+    info = catalog.model_info(rtd_type)
+    fixed = simulation.FixedResistanceReader(model.celsius_to_resistance(0.0), rtd_type)
+    noisy = simulation.NoisyTemperatureReader(0.0, 0.0, 123, rtd_type)
+    for endpoint, direction in (
+        (info.minimum_temperature_c, -math.inf),
+        (info.maximum_temperature_c, math.inf),
+    ):
+        resistance = model.celsius_to_resistance(endpoint)
+        fixed.resistance_ohms = resistance
+        noisy.temperature_c = endpoint
+        with pytest.raises(RTDOutOfRangeError):
+            fixed.resistance_ohms = math.nextafter(resistance, direction)
+        with pytest.raises(RTDOutOfRangeError):
+            noisy.temperature_c = math.nextafter(endpoint, direction)
+        assert fixed.resistance_ohms == resistance
+        assert noisy.temperature_c == endpoint
+        assert (
+            fixed.read_resistance_ohms() == noisy.read_resistance_ohms() == resistance
+        )
+
+
+@pytest.mark.parametrize(
+    ("setting", "valid"),
+    [
+        ("resistance_ohms", 100.0),
+        ("temperature_c", 25.0),
+        ("noise_standard_deviation_c", 0.1),
+    ],
+)
+@pytest.mark.parametrize(
+    ("invalid", "error"),
+    [
+        (True, TypeError),
+        (False, TypeError),
+        (math.inf, ValueError),
+        (-math.inf, ValueError),
+        (math.nan, ValueError),
+        ("bad", ValueError),
+        (None, TypeError),
+    ],
+)
+def test_invalid_live_setting_matches_construction_and_preserves_value(
+    setting: str, valid: float, invalid: object, error: type[Exception]
+) -> None:
+    reader: simulation.FixedResistanceReader | simulation.NoisyTemperatureReader
+    if setting == "resistance_ohms":
+        reader = simulation.FixedResistanceReader(valid)
+        with pytest.raises(error) as initial:
+            simulation.FixedResistanceReader(invalid)  # type: ignore[arg-type]
+    elif setting == "temperature_c":
+        reader = simulation.NoisyTemperatureReader(valid)
+        with pytest.raises(error) as initial:
+            simulation.NoisyTemperatureReader(invalid)  # type: ignore[arg-type]
+    else:
+        reader = simulation.NoisyTemperatureReader(25.0, valid)
+        with pytest.raises(error) as initial:
+            simulation.NoisyTemperatureReader(25.0, invalid)  # type: ignore[arg-type]
+
+    with pytest.raises(error) as update:
+        setattr(reader, setting, invalid)
+    assert type(update.value) is type(initial.value)
+    assert str(update.value) == str(initial.value)
+    assert getattr(reader, setting) == valid
+
+
+@pytest.mark.parametrize("resistance", [0.0, -1.0])
+def test_fixed_reader_rejects_nonpositive_update(resistance: float) -> None:
+    reader = simulation.FixedResistanceReader(100.0)
+    with pytest.raises(ValueError, match="greater than zero"):
+        reader.resistance_ohms = resistance
+    assert reader.read_resistance_ohms() == 100.0
+
+
+def test_live_settings_normalize_decimal_and_preserve_random_stream() -> None:
+    fixed = simulation.FixedResistanceReader(100.0)
+    fixed.resistance_ohms = Decimal("119.3971")  # type: ignore[assignment]
+    assert isinstance(fixed.resistance_ohms, float)
+    assert fixed.read_resistance_ohms() == 119.3971
+
+    reader = simulation.NoisyTemperatureReader(25.0, 0.1, seed=42)
+    reference = random.Random(42)
+
+    def check_next(mean: float, deviation: float) -> None:
+        expected = pt100.celsius_to_resistance(reference.gauss(mean, deviation))
+        assert reader.read_resistance_ohms() == expected
+
+    check_next(25.0, 0.1)
+    reader.temperature_c = Decimal("40.5")  # type: ignore[assignment]
+    reader.noise_standard_deviation_c = Decimal("0.2")  # type: ignore[assignment]
+    assert isinstance(reader.temperature_c, float)
+    assert isinstance(reader.noise_standard_deviation_c, float)
+    check_next(40.5, 0.2)
+    with pytest.raises(ValueError, match="cannot be negative"):
+        reader.noise_standard_deviation_c = -0.1
+    with pytest.raises(RTDOutOfRangeError):
+        reader.temperature_c = 900.0
+    with pytest.raises(AttributeError, match="seed"):
+        reader.seed = 19
+    check_next(40.5, 0.2)
+    reader.noise_standard_deviation_c = 0.0
+    check_next(40.5, 0.0)
+    reader.noise_standard_deviation_c = 0.5
+    check_next(40.5, 0.5)
+
+
+def test_noisy_sample_outside_range_is_neither_clipped_nor_resampled() -> None:
+    reader = simulation.NoisyTemperatureReader(25.0, 1.0, seed=1)
+    reader.temperature_c = 850.0
+    reference = random.Random(1)
+    assert reference.gauss(850.0, 1.0) > 850.0
+    with pytest.raises(RTDOutOfRangeError):
+        reader.read_resistance_ohms()
+    reader.temperature_c = 25.0
+    assert reader.read_resistance_ohms() == pt100.celsius_to_resistance(
+        reference.gauss(25.0, 1.0)
+    )

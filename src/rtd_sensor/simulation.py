@@ -21,7 +21,7 @@ import math
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TypeAlias
+from typing import TypeAlias, cast
 
 from . import _models
 from ._protocols import RTDModel as _RTDModelProtocol
@@ -51,41 +51,63 @@ RTDType: TypeAlias = str
 SUPPORTED_RTD_TYPES: tuple[RTDType, ...] = tuple(_models.BUILTIN_RTD_MODELS)
 
 
-class _FixedRTDIdentity:
-    """Prevent a reader's declared RTD type from diverging from its model.
+_READ_ONLY_SETTINGS = frozenset({"rtd_type", "seed", "temperatures_c", "readings_ohms"})
+_LIVE_SETTINGS = frozenset(
+    {"repeat", "resistance_ohms", "temperature_c", "noise_standard_deviation_c"}
+)
 
-    Built-in readers resolve and cache their conversion model during
-    construction. Allowing ``rtd_type`` to change afterward would leave the
-    public identity and cached model inconsistent, so only the initial
-    dataclass assignment is permitted and the attribute cannot be deleted
-    (deletion followed by reassignment would bypass the guard). Other reader
-    state remains mutable where required, such as a sequence reader's
-    internal index.
-    """
+
+class _ReaderConfiguration:
+    """Keep construction-only settings consistent with the generated stream."""
 
     __slots__ = ()
 
     def __setattr__(self, name: str, value: object) -> None:
-        if name == "rtd_type":
-            try:
-                object.__getattribute__(self, name)
-            except AttributeError:
-                pass
-            else:
-                raise AttributeError("rtd_type is read-only after reader construction")
-
+        if name in _READ_ONLY_SETTINGS and hasattr(self, name):
+            raise AttributeError(f"{name} is read-only after reader construction")
+        # Random also accepts mutable bytearray seeds from untyped callers.
+        if name == "seed" and isinstance(value, bytearray):
+            value = bytes(value)
         object.__setattr__(self, name, value)
 
     def __delattr__(self, name: str) -> None:
-        if name == "rtd_type":
-            raise AttributeError("rtd_type is read-only after reader construction")
-
+        if name in _READ_ONLY_SETTINGS:
+            raise AttributeError(f"{name} is read-only after reader construction")
+        if name in _LIVE_SETTINGS:
+            raise AttributeError(f"{name} cannot be deleted")
         object.__delattr__(self, name)
 
 
+class _AdjustableReader(_ReaderConfiguration):
+    """Validate live numeric settings before storing them."""
+
+    __slots__ = ()
+    _model: _RTDModelProtocol
+    rtd_type: RTDType
+
+    def _initialize_settings(self, *names: str) -> None:
+        # Dataclass initialization supplies the numeric inputs before rtd_type.
+        # Once the model is available, use the same path as later assignments.
+        self._model = _model_for_rtd_type(self.rtd_type)
+        for name in names:
+            setattr(self, name, getattr(self, name))
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name in _LIVE_SETTINGS and hasattr(self, "_model"):
+            number = cast(float, value)
+            if name == "resistance_ohms":
+                value = _validate_resistance(number, self._model)
+            elif name == "temperature_c":
+                value = _as_float(number, name="Temperature")
+                self._model.celsius_to_resistance(value)
+            elif name == "noise_standard_deviation_c":
+                value = _validate_noise_standard_deviation(number)
+        super().__setattr__(name, value)
+
+
 @dataclass(slots=True)
-class FixedResistanceReader(_FixedRTDIdentity):
-    """Return the same resistance for every reading."""
+class FixedResistanceReader(_AdjustableReader):
+    """Return the configured resistance until a new valid value is assigned."""
 
     resistance_ohms: float
     rtd_type: RTDType = "pt100"
@@ -95,11 +117,7 @@ class FixedResistanceReader(_FixedRTDIdentity):
     )
 
     def __post_init__(self) -> None:
-        self._model = _model_for_rtd_type(self.rtd_type)
-        self.resistance_ohms = _validate_resistance(
-            self.resistance_ohms,
-            self._model,
-        )
+        self._initialize_settings("resistance_ohms")
 
     def read_resistance_ohms(self) -> float:
         """Return the configured resistance."""
@@ -107,101 +125,76 @@ class FixedResistanceReader(_FixedRTDIdentity):
 
 
 @dataclass(slots=True)
-class ResistanceSequenceReader(_FixedRTDIdentity):
-    """Return resistance values from a finite or repeating sequence."""
+class _SequenceReader(_ReaderConfiguration):
+    """Advance one position per reading and consult repeat only at exhaustion."""
 
-    readings_ohms: Sequence[float]
-    repeat: bool = False
-    rtd_type: RTDType = "pt100"
-    _model: _RTDModelProtocol = field(
-        init=False,
-        repr=False,
-    )
-    _readings: tuple[float, ...] = field(
-        init=False,
-        repr=False,
-    )
-    _index: int = field(
-        init=False,
-        default=0,
-        repr=False,
-    )
+    _index: int = field(init=False, default=0, repr=False)
 
-    def __post_init__(self) -> None:
-        if not self.readings_ohms:
-            raise ValueError("At least one resistance reading is required")
-
-        self._model = _model_for_rtd_type(self.rtd_type)
-        self._readings = tuple(
-            _validate_resistance(reading, self._model) for reading in self.readings_ohms
-        )
-
-    def read_resistance_ohms(self) -> float:
-        """Return the next resistance value.
-
-        Raises:
-            StopIteration: When a non-repeating sequence is exhausted.
-        """
-        if self._index >= len(self._readings):
-            if not self.repeat:
+    def _next_reading(self, readings: Sequence[float], repeat: bool) -> float:
+        if self._index >= len(readings):
+            if not repeat:
                 raise StopIteration("No simulated resistance readings remain")
-
             self._index = 0
 
-        resistance = self._readings[self._index]
+        resistance = readings[self._index]
         self._index += 1
-
         return resistance
 
 
 @dataclass(slots=True)
-class TemperatureSequenceReader(_FixedRTDIdentity):
-    """Simulate RTD resistance from a temperature sequence."""
+class ResistanceSequenceReader(_SequenceReader):
+    """Read a fixed tuple of validated resistances with adjustable repetition."""
+
+    readings_ohms: Sequence[float]
+    repeat: bool = False
+    rtd_type: RTDType = "pt100"
+
+    def __post_init__(self) -> None:
+        model = _model_for_rtd_type(self.rtd_type)
+        readings = tuple(_validate_resistance(r, model) for r in self.readings_ohms)
+        if not readings:
+            raise ValueError("At least one resistance reading is required")
+        object.__setattr__(self, "readings_ohms", readings)
+
+    def read_resistance_ohms(self) -> float:
+        """Return the next resistance or raise StopIteration when exhausted."""
+        return self._next_reading(self.readings_ohms, self.repeat)
+
+
+@dataclass(slots=True)
+class TemperatureSequenceReader(_SequenceReader):
+    """Convert a fixed tuple of temperatures once, with adjustable repetition."""
 
     temperatures_c: Sequence[float]
     repeat: bool = False
     rtd_type: RTDType = "pt100"
-    _model: _RTDModelProtocol = field(
-        init=False,
-        repr=False,
-    )
-    _reader: ResistanceSequenceReader = field(
-        init=False,
-        repr=False,
-    )
+    _readings: tuple[float, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if not self.temperatures_c:
+        model = _model_for_rtd_type(self.rtd_type)
+        temperatures = tuple(
+            _as_float(value, name="Temperature") for value in self.temperatures_c
+        )
+        if not temperatures:
             raise ValueError("At least one simulated temperature is required")
-
-        self._model = _model_for_rtd_type(self.rtd_type)
-        readings = tuple(
-            self._model.celsius_to_resistance(temperature)
-            for temperature in self.temperatures_c
-        )
-
-        self._reader = ResistanceSequenceReader(
-            readings_ohms=readings,
-            repeat=self.repeat,
-            rtd_type=self.rtd_type,
-        )
+        self._readings = tuple(model.celsius_to_resistance(t) for t in temperatures)
+        object.__setattr__(self, "temperatures_c", temperatures)
 
     def read_resistance_ohms(self) -> float:
-        """Return resistance corresponding to the next temperature."""
-        # ``repeat`` is live configuration, matching ResistanceSequenceReader;
-        # forward the current public value to the internal reader.
-        self._reader.repeat = self.repeat
-        return self._reader.read_resistance_ohms()
+        """Return the next resistance or raise StopIteration when exhausted."""
+        return self._next_reading(self._readings, self.repeat)
 
 
 @dataclass(slots=True)
-class NoisyTemperatureReader(_FixedRTDIdentity):
+class NoisyTemperatureReader(_AdjustableReader):
     """Simulate a temperature with reproducible Gaussian noise.
 
     Noise is applied in degrees Celsius before the simulated temperature
     is converted into ideal resistance for the selected RTD type.
 
-    Supplying the same seed produces the same sequence of readings.
+    The seed is fixed at construction. Changing the temperature or standard
+    deviation preserves the random stream. Reproduce readings by using the same
+    integer seed, settings and sequence of changes at the same sample positions.
     """
 
     temperature_c: float
@@ -218,27 +211,7 @@ class NoisyTemperatureReader(_FixedRTDIdentity):
     )
 
     def __post_init__(self) -> None:
-        self._model = _model_for_rtd_type(self.rtd_type)
-
-        # Validation belongs to the selected RTD model so the simulator
-        # exercises the same range rules as real conversion calls. Store the
-        # normalized float so later noise arithmetic accepts any
-        # float-convertible input (for example ``Decimal``).
-        self._model.celsius_to_resistance(self.temperature_c)
-        self.temperature_c = _as_float(self.temperature_c, name="Temperature")
-
-        standard_deviation = _as_float(
-            self.noise_standard_deviation_c,
-            name="Noise standard deviation",
-        )
-
-        if not math.isfinite(standard_deviation):
-            raise ValueError("Noise standard deviation must be finite")
-
-        if standard_deviation < 0.0:
-            raise ValueError("Noise standard deviation cannot be negative")
-
-        self.noise_standard_deviation_c = standard_deviation
+        self._initialize_settings("temperature_c", "noise_standard_deviation_c")
         self._random = random.Random(self.seed)
 
     def read_resistance_ohms(self) -> float:
@@ -261,18 +234,21 @@ def _model_for_rtd_type(rtd_type: RTDType) -> _RTDModelProtocol:
         ) from error
 
 
+def _validate_noise_standard_deviation(value: float) -> float:
+    deviation = _as_float(value, name="Noise standard deviation")
+    if not math.isfinite(deviation):
+        raise ValueError("Noise standard deviation must be finite")
+    if deviation < 0.0:
+        raise ValueError("Noise standard deviation cannot be negative")
+    return deviation
+
+
 def _validate_resistance(
     resistance_ohms: float,
     model: _RTDModelProtocol,
 ) -> float:
     resistance = _as_float(resistance_ohms, name="Resistance")
 
-    if not math.isfinite(resistance):
-        raise ValueError("Resistance must be finite")
-
-    if resistance <= 0.0:
-        raise ValueError("Resistance must be greater than zero")
-
+    # The selected model checks finiteness, positivity and its own range.
     model.resistance_to_celsius(resistance)
-
     return resistance
