@@ -349,6 +349,191 @@ def test_public_plan_to_polynomial_fit_preserves_replicates_and_covariance() -> 
         assert actual == pytest.approx(expected, rel=1e-12, abs=1e-24)
 
 
+def test_factor_evidence_is_frozen_and_cancellation_bounds_are_private() -> None:
+    plan = ed.plan_complete_design(pt100, _linear_request(), run_count=2)
+    covariance = plan.evidence.selected.score.covariance
+    with pytest.raises(FrozenInstanceError):
+        covariance.minimum_standard_uncertainty_ohms = None  # type: ignore[misc]
+    with pytest.raises(FrozenInstanceError):
+        plan.evidence.moment.factor_reference_temperature_c = None  # type: ignore[misc]
+    assert not hasattr(covariance, "coefficient_scale_bounds")
+    parameters = inspect.signature(ed.ProspectivePolynomialCovariance).parameters
+    assert "coefficient_scale_bounds" not in parameters
+    assert "coefficient_scale_bounds" not in repr(covariance)
+
+
+def _two_ohms_per_degree() -> models.TabulatedRTDModel:
+    return models.TabulatedRTDModel(
+        points=(
+            models.TabulatedRTDPoint(temperature_c=0, resistance_ohms=100),
+            models.TabulatedRTDPoint(temperature_c=128, resistance_ohms=356),
+        )
+    )
+
+
+def _check_quadratic_factor(
+    factor: tuple[tuple[float, ...], ...], moments: tuple[float, ...]
+) -> None:
+    # Compare Gram matrices so equivalent row signs are immaterial.
+    assert isinstance(factor, tuple) and len(factor) == 3
+    for i, row in enumerate(factor):
+        assert isinstance(row, tuple) and len(row) == 3
+        assert row[:i] == (0.0,) * i
+        for j in range(i, 3):
+            actual = math.fsum(r[i] * r[j] for r in factor)
+            assert actual == pytest.approx(moments[i + j], rel=1e-13, abs=1e-15)
+
+
+def test_selected_factors_preserve_run_weights_and_local_priority_moments() -> None:
+    model = _two_ohms_per_degree()
+    request = replace(
+        _linear_request(),
+        degree=2,
+        candidates=(
+            ed.CalibrationRun(0, 0.03),
+            ed.CalibrationRun(3, 0.02),
+            ed.CalibrationRun(12, 0.001),
+        ),
+        nominal_maximum_temperature_c=12,
+        priority_intervals=(
+            ed.OperatingPriorityInterval(0, 1, 0),
+            ed.OperatingPriorityInterval(1, 2, 1),
+            ed.OperatingPriorityInterval(2, 4, 0),
+            ed.OperatingPriorityInterval(4, 5, 3),
+            ed.OperatingPriorityInterval(5, 10, 0),
+        ),
+    )
+    # The most precise candidate at 12 °C cannot identify the quadratic.
+    # The smallest uncertainty in the selected augmentation comes from history.
+    existing = (
+        ed.CalibrationRun(-2, 0.02),
+        ed.CalibrationRun(-2, 0.005),
+        ed.CalibrationRun(12, 0.04),
+    )
+    next_run = ed.plan_next_observation(model, request, existing_runs=existing)
+    complete = ed.plan_complete_design(model, request, run_count=4)
+    profile = ed.plan_run_budget_profile(
+        model, request, minimum_run_count=3, maximum_run_count=4
+    )
+    assert next_run.best_candidate.temperature_c == 3
+    assert profile.moment == complete.evidence.moment
+    # About 3 °C the positive intervals are [-2,-1] and [1,2], with
+    # densities 1 and 3, s² = 1/4 and total priority mass 4.
+    local_moments = tuple(
+        ((-1) ** k + 3) * (2 ** (k + 1) - 1) / (16 * (k + 1)) for k in range(5)
+    )
+    for plan in (next_run, complete, *(row.plan for row in profile.rows)):
+        assert plan is not None
+        score = plan.evidence.selected.score
+        covariance = score.covariance
+        moment = plan.evidence.moment
+        assert score.trace.trace_method == "row_major_fsum"
+        assert covariance.reference_temperature_c == moment.reference_temperature_c == 5
+        assert moment.factor_reference_temperature_c == 3
+        _check_quadratic_factor(moment.kronrod_factor, local_moments)
+        _check_quadratic_factor(moment.gauss_factor, local_moments)
+
+        runs = (
+            (*existing, plan.best_candidate)
+            if isinstance(plan, ed.NextObservationPlan)
+            else plan.runs
+        )
+        minimum = min(run.standard_uncertainty_ohms for run in runs)
+        assert covariance.minimum_standard_uncertainty_ohms == minimum
+        temperatures = [run.temperature_c for run in runs]
+        center = (min(temperatures) + max(temperatures)) / 2
+        half_range = (max(temperatures) - min(temperatures)) / 2
+        assert covariance.scaled_temperature_center_c == center
+        assert covariance.scaled_temperature_half_range_c == half_range
+        design_moments = tuple(
+            math.fsum(
+                (minimum / run.standard_uncertainty_ohms) ** 2
+                * ((run.temperature_c - center) / half_range) ** k
+                for run in runs
+            )
+            for k in range(5)
+        )
+        _check_quadratic_factor(covariance.scaled_qr_upper, design_moments)
+
+
+def test_quadrature_factors_distinguish_the_two_rules() -> None:
+    class PolynomialSensitivitySquared:
+        def temperature_sensitivity_celsius_per_ohm(
+            self, temperature_c: float
+        ) -> float:
+            t = temperature_c
+            return math.sqrt(1 + 0.25 * t + 0.001 * t**30)
+
+        def resistance_to_celsius(self, resistance_ohms: float) -> float:
+            raise AssertionError("planning needs only local sensitivity")
+
+    request = replace(
+        _linear_request(),
+        candidates=(ed.CalibrationRun(-1, 1), ed.CalibrationRun(1, 1)),
+        fitted_minimum_temperature_c=-1,
+        fitted_maximum_temperature_c=1,
+        nominal_minimum_temperature_c=-1,
+        nominal_maximum_temperature_c=1,
+        priority_intervals=(ed.OperatingPriorityInterval(-1, 1, 1),),
+    )
+    plan = ed.plan_complete_design(PolynomialSensitivitySquared(), request, run_count=2)
+    moment = plan.evidence.moment
+    assert moment.accepted_subinterval_count == 1
+    # Kronrod integrates t^30 exactly. Gauss integrates through degree 29
+    # and misses the square of monic P15, which vanishes at all its nodes.
+    # The mean of P15² on [-1,1] is 1/31 before making P15 monic.
+    exact = 1 + 0.001 / 31
+    leading = math.comb(30, 15) / 2**15
+    gauss = exact - 0.001 / (31 * leading**2)
+    assert moment.kronrod_factor[0][0] ** 2 == pytest.approx(exact, rel=1e-14, abs=0)
+    assert moment.gauss_factor[0][0] ** 2 == pytest.approx(gauss, rel=1e-14, abs=0)
+
+
+def test_public_factors_reproduce_score_when_recentering_triggers_screen() -> None:
+    # Only the pre-cancellation coefficient scales trigger the screen here.
+    # The expanded products and quadrature error alone look well behaved.
+    request = replace(
+        _linear_request(),
+        candidates=(ed.CalibrationRun(0, 1e-4), ed.CalibrationRun(128, 1)),
+        fitted_maximum_temperature_c=0.125,
+        nominal_maximum_temperature_c=128,
+        priority_intervals=(
+            ed.OperatingPriorityInterval(0, 0.0625, 1),
+            ed.OperatingPriorityInterval(0.0625, 0.125, 0),
+        ),
+    )
+    plan = ed.plan_complete_design(_two_ohms_per_degree(), request, run_count=2)
+    score = plan.evidence.selected.score
+    covariance = score.covariance
+    moment = plan.evidence.moment
+    trace = score.trace
+    assert trace.trace_method == "qr_kronrod_squared_norm"
+    assert trace.audit_method == "qr_gauss_squared_norm"
+    assert covariance.reference_temperature_c == 0.0625
+    origin = moment.factor_reference_temperature_c
+    assert origin == 0.03125
+    minimum = covariance.minimum_standard_uncertainty_ohms
+    assert minimum == 1e-4
+    (a, b), (_, c) = covariance.scaled_qr_upper
+    half_range = covariance.scaled_temperature_half_range_c
+    shift = (origin - covariance.scaled_temperature_center_c) / half_range
+    # Integrate the variance of the endpoint interpolant on 0 <= T/128 <= p.
+    p = 0.0625 / 128
+    expected = (1e-8 * (1 - p + p**2 / 3) + p**2 / 3) / 4
+    for factor, reported in (
+        (moment.kronrod_factor, trace.objective_variance_c2),
+        (moment.gauss_factor, trace.audit_objective_variance_c2),
+    ):
+        # Solve R.T y = (F B)[i,:].T explicitly for the two linear terms.
+        total = 0.0
+        for intercept, slope in factor:
+            y0 = intercept / a
+            y1 = (shift * intercept + slope / half_range - b * y0) / c
+            total += (minimum * y0) ** 2 + (minimum * y1) ** 2
+        assert total == pytest.approx(reported, rel=1e-12, abs=0)
+        assert reported == pytest.approx(expected, rel=1e-11, abs=0)
+
+
 def test_public_next_observation_uses_separate_historical_uncertainties() -> None:
     candidates = list(
         ed.candidate_grid(0, 100, spacing_c=25, standard_uncertainty_ohms=0.01)

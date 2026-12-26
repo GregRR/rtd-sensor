@@ -52,6 +52,13 @@ Human-readable explanations can change. For extensible identifiers such as
 solver names, allow for unfamiliar values. A missing quantity represented by
 `None` must not be treated as zero.
 
+For calibration planning, the [five numerical audit fields](experiment-design.md#auditing-the-numerical-factors)
+preserve the weights, coordinates and factors used to check the selected
+design. The planner keeps its cancellation checks private. To find the
+standard uncertainty of coefficient `i`, take the square root of
+`plan.evidence.selected.score.covariance.covariance_matrix[i][i]` in the
+fitted midpoint basis.
+
 ## Plan for upgrades
 
 From 1.0, look for deprecations in the

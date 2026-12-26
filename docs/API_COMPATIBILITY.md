@@ -36,7 +36,6 @@ signatures. Obtain Level 2 and 3 objects through their producing operations
 unless the table also lists Level 1 construction. An exported result type is
 available for annotations, inspection and type checks. A generated constructor
 alone does not establish a supported way to synthesize a scientific result.
-Existing constructors remain callable as before.
 
 Use the original result when another operation requires it. For example,
 polynomial prediction uncertainty uses the private QR factor retained by the
@@ -145,6 +144,38 @@ apply across the following workflows.
   directions, the units of each measurement and documented state transitions.
   For example, changing `repeat` preserves the next position in a sequence.
 
+### Planner numerical evidence
+
+Five fields are **Level 3** evidence for auditing a selected design. Read
+`covariance` at `plan.evidence.selected.score.covariance` and `moment` at
+`plan.evidence.moment`. This applies to both plan types and each solved
+budget's `row.plan`. With `solver="householder_qr_least_squares"` and
+`integration_method="adaptive_gauss_kronrod_15_31"`, all five are populated
+even when the expanded trace is sufficient or the maximum cannot be established.
+
+| Record | Field | Supported interpretation |
+| --- | --- | --- |
+| `ProspectivePolynomialCovariance` | `scaled_qr_upper` | Upper triangular R from the normalized weighted design in ascending powers of scaled run temperature |
+| `ProspectivePolynomialCovariance` | `minimum_standard_uncertainty_ohms` | Smallest resistance standard uncertainty in Ω over the selected runs, including any completed runs |
+| `SensitivityWeightedMomentMatrix` | `factor_reference_temperature_c` | Origin in °C for both quadrature factors, the midpoint of the span of positive-priority intervals |
+| `SensitivityWeightedMomentMatrix` | `kronrod_factor` | Upper triangular factor of the normalized 31-point Kronrod estimate in powers about that origin |
+| `SensitivityWeightedMomentMatrix` | `gauss_factor` | Corresponding factor of the embedded 15-point Gauss estimate over the same accepted subintervals |
+
+The matrices are immutable tuples of rows of order `degree + 1`. Preserve
+the basis, normalization, rule identity and mathematical meaning. Equivalent
+row signs, individual rounding decisions and the choice of rotations can
+vary. Changing solver or integration method requires a compatibility review.
+Omitting evidence or changing its meaning under an existing method is a
+breaking change. See the [Learn audit example](../learn/api/experiment-design.md#auditing-the-numerical-factors)
+and [factorized objective](DESIGN.md#cancellation-and-factorized-prediction-variance).
+
+The cancellation bounds previously exposed as `coefficient_scale_bounds` on
+the development branch are **Level 4**. They can greatly exceed the
+coefficient standard uncertainties. Use
+`covariance_matrix` for coefficient variances and covariances and the five
+fields above to audit the factorized score. The fitter's own retained QR
+state remains private. Its supported prediction operations are in `uncertainty`.
+
 ### Values used for program logic
 
 | Kind | Compatibility rule | Examples |
@@ -222,13 +253,6 @@ elapsed. A date alone never authorizes removal.
 These interfaces remain available as implemented. Their long-term guarantees
 need review before the Python API freeze.
 
-- **Planner factors.** Classify `ProspectivePolynomialCovariance.scaled_qr_upper`,
-  `minimum_standard_uncertainty_ohms` and `coefficient_scale_bounds`, and
-  `SensitivityWeightedMomentMatrix.factor_reference_temperature_c`,
-  `kronrod_factor` and `gauss_factor` individually. Decide which values callers
-  need for audit and which representations should remain implementation
-  details. The published covariance, moment, basis and objective retain their
-  scientific meanings independently of this decision.
 - **Planner diagnostics.** `DesignAssessment.rejection_reason` currently
   returns `None`, `insufficient_distinct_temperatures`, `repeat_disallowed`,
   `rank_deficient` or `ill_conditioned`. Decide whether the codes should form

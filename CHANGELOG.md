@@ -14,6 +14,10 @@ All notable changes to this project will be documented in this file.
 * Added `rtd_sensor.experiment_design` for polynomial calibration planning. Reuse a frozen `PolynomialDesignRequest` to select a complete design, recommend one next observation or compare exact run budgets. Results retain the sensitivity-weighted I-optimal criterion, uncertainty diagnostics, search evidence and scientific assumptions.
 * Added `candidate_grid` for endpoint-inclusive candidate sets and specific `RTDExperimentDesignError` subclasses for exhaustive search limits and numerical infeasibility.
 
+### Changed
+
+* Documented five public [planner audit fields](learn/api/experiment-design.md#auditing-the-numerical-factors). The unreleased `ProspectivePolynomialCovariance.coefficient_scale_bounds` attribute and constructor argument are now private. Obtain the covariance from `plan.evidence.selected.score.covariance` and use the square roots of its `covariance_matrix` diagonal for coefficient standard uncertainties. Planner scores and recommendations are unchanged.
+
 ### Fixed
 
 * Simulation readers now retain read-only sequence tuples and seeds so the public settings describe the generated readings. Create a new reader to change a sequence or seed. Updating fixed resistance, mean temperature or noise standard deviation now validates the value immediately and preserves the random stream.

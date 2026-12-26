@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from types import ModuleType
 from typing import Literal
@@ -55,7 +55,11 @@ from .fitting import (
 
 @dataclass(frozen=True, slots=True)
 class ProspectivePolynomialCovariance:
-    """Prospective polynomial covariance in one fixed planning basis."""
+    """Midpoint covariance and the selected runs' scaled design evidence.
+
+    Planners retain the upper triangular R in ascending scaled powers, with
+    row weights (u_min / u_i)². The minimum is over all runs in this design.
+    """
 
     covariance_matrix: tuple[tuple[float, ...], ...]
     parameter_names: tuple[str, ...]
@@ -68,7 +72,10 @@ class ProspectivePolynomialCovariance:
     solver: str
     scaled_qr_upper: tuple[tuple[float, ...], ...] = ()
     minimum_standard_uncertainty_ohms: float | None = None
-    coefficient_scale_bounds: tuple[float, ...] = ()
+    # The trace screen needs the coefficient scales before signed terms cancel.
+    _coefficient_scale_bounds: tuple[float, ...] = field(
+        default=(), kw_only=True, repr=False, compare=False
+    )
 
 
 def _as_planning_float(value: float, *, name: str) -> float:
@@ -246,7 +253,7 @@ def _covariance_for_runs(
         solver=_SOLVER,
         scaled_qr_upper=upper,
         minimum_standard_uncertainty_ohms=minimum_uncertainty,
-        coefficient_scale_bounds=scale_bounds,
+        _coefficient_scale_bounds=scale_bounds,
     )
 
 
@@ -340,7 +347,12 @@ class OperatingPriorityInterval:
 
 @dataclass(frozen=True, slots=True)
 class SensitivityWeightedMomentMatrix:
-    """Frozen numerical evidence for the sensitivity-weighted I-optimal moment."""
+    """Midpoint moment and frozen sensitivity-weighted quadrature evidence.
+
+    The upper triangular Kronrod and embedded Gauss factors use ascending
+    powers about factor_reference_temperature_c. Each product FᵀF gives that
+    rule's normalized moment in this local basis.
+    """
 
     moment_matrix: tuple[tuple[float, ...], ...]
     normalized_estimated_error_matrix: tuple[tuple[float, ...], ...]
@@ -1817,7 +1829,7 @@ def _sensitivity_weighted_trace_objective(
         # This scale also sees cancellation hidden inside A C_scaled A.T.
         scale = math.fsum(
             bound * math.sqrt(moment.moment_matrix[i][i])
-            for i, bound in enumerate(covariance.coefficient_scale_bounds)
+            for i, bound in enumerate(covariance._coefficient_scale_bounds)
         )
     except OverflowError as error:
         raise RTDExperimentDesignError(

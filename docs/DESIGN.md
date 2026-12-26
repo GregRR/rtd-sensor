@@ -1987,6 +1987,8 @@ Criterion evidence for a selected design retains:
 - prospective ``C_theta``;
 - ``M_T``;
 - the common polynomial basis and reference temperature;
+- the [weighted design and quadrature factors](API_COMPATIBILITY.md#planner-numerical-evidence)
+  with their uncertainty scale and local temperature coordinates;
 - deterministic moment-integration method and error evidence;
 - ``J_T``;
 - ``sqrt(J_T)`` with its RMS meaning stated explicitly;
@@ -2133,6 +2135,15 @@ This is a conservative numerical screen chosen by the project. It neither
 bounds all QR errors nor compares two designs. A nonfinite expanded
 calculation still fails explicitly.
 
+The fitter and planner share the calculation of ``b_i`` during covariance
+re-centering. The planner keeps these scales privately for the trace screen.
+Taking absolute values discards the signs that allow correlated terms to
+cancel. For example, with the degree-12 runs above ending at 27 °C and the
+fitted range narrowed to [0, 1] °C, ``b_0`` is about ``1.96e7 Ω`` while
+``sqrt(C_theta[0,0])`` is about ``0.190 Ω``. Only the latter describes
+the standard uncertainty of the intercept at 0.5 °C. The screen can change
+without changing the meaning of the published numerical evidence.
+
 For each accepted quadrature leaf, form a row for each positive node weight
 ``λ`` (including the interval half-width) from the already sampled sensitivity.
 Use powers ``ψ`` centered on the midpoint of the span of positive-priority
@@ -2145,9 +2156,29 @@ row(T) = sqrt(λ w(T) s(T)² / W) ψ(T)^T
 F^T F = sum_nodes row(T)^T row(T)
 ```
 
-Let ``B`` map coefficients from the candidate's scaled coordinate to this
-factor coordinate, and ``R`` be its original normalized weighted Householder
-factor. In that coordinate the covariance is
+For the selected design, ``scaled_qr_upper`` is the original Householder
+factor ``R`` for rows ``(u_min / u_i) (1, z_i, ..., z_i^d)``. Each replicate
+contributes a row. ``minimum_standard_uncertainty_ohms`` is ``u_min`` over
+those rows, including completed runs. Let ``c`` and ``h`` be the center
+and half-range of these run temperatures. The design uses ``z = (T - c)/h``.
+In this basis ``C_scaled = u_min² R^-1 R^-T``.
+
+The factors ``kronrod_factor`` and ``gauss_factor`` use the common origin
+``f = factor_reference_temperature_c``, halfway from the start of the first
+positive-priority interval to the end of the last. Gaps of zero priority
+inside that span contribute no rows. The published ``moment_matrix`` and
+``covariance_matrix`` use the fitted midpoint, which can differ from both
+``c`` and ``f``.
+
+Expanding ``z^j = ((T - f)/h + (f - c)/h)^j`` gives the transform ``B``
+from scaled coefficients to ascending powers of ``T - f``.
+
+```text
+B[i,j] = binomial(j,i) ((f - c)/h)^(j-i) / h^i    for i <= j
+B[i,j] = 0                                        for i > j
+```
+
+In that coordinate the covariance is
 ``u_min² B R^-1 R^-T B^T``. The cyclic trace identity gives
 
 ```text
@@ -2157,9 +2188,11 @@ J_T = u_min² ||F B R^-1||_F².
 Solve ``R^T y = (F B)[i,:]^T`` for each row and sum ``(u_min y_j)²``.
 This uses matched bases and positive contributions without factoring an
 already rounded moment matrix. Each rule stores only a square factor of
-order ``d+1``. No candidate needs new sensitivity calls. The fixed-midpoint
-covariance and moment remain available alongside the original QR factor,
-uncertainty scale, coefficient bounds and both quadrature factors.
+order ``d+1``. No candidate needs new sensitivity calls. The five public
+fields above remain available on both scoring paths. The regression tests
+check the Gram matrices independently of row signs, distinguish the two
+rules with a degree-30 integrand and reproduce both factorized scores for
+a line where the re-centering screen alone triggers this path.
 
 The Kronrod result determines ranking on this path. The embedded Gauss
 estimate must agree within ``1e-6`` times the larger score, based on the

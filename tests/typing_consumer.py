@@ -59,6 +59,14 @@ def check_calibration(
     assert_type(plan, ed.CompleteDesignPlan)
     assert_type(plan.runs, tuple[ed.CalibrationRun, ...])
     assert_type(plan.objective_variance_c2, float)
+    covariance = plan.evidence.selected.score.covariance
+    moment = plan.evidence.moment
+    assert_type(covariance.scaled_qr_upper, tuple[tuple[float, ...], ...])
+    assert_type(covariance.minimum_standard_uncertainty_ohms, float | None)
+    assert_type(moment.factor_reference_temperature_c, float | None)
+    assert_type(moment.kronrod_factor, tuple[tuple[float, ...], ...])
+    assert_type(moment.gauss_factor, tuple[tuple[float, ...], ...])
+    _bounds: tuple[float, ...] = covariance.coefficient_scale_bounds  # type: ignore[attr-defined]
     assert_type(
         ed.plan_next_observation(model, request, existing_runs=plan.runs),
         ed.NextObservationPlan,

@@ -235,6 +235,58 @@ even be negative under severe cancellation. The matrix roundoff allowance
 and `moment_error_contribution_c2` describe that calculation. A failed audit
 raises `RTDExperimentDesignError`. Neither allowance determines ties.
 
+### Auditing the numerical factors
+
+The planner keeps five [public evidence fields](compatibility.md#use-structured-diagnostics)
+that let you check a selected design without calling the nominal model again.
+They are available on both scoring paths, including for third-party models.
+Use `row.plan` for a solved run budget. A profile with every budget above
+the search limits has `profile.moment is None`.
+
+| Field | Meaning |
+| --- | --- |
+| `covariance.scaled_qr_upper` | The upper triangular QR factor R of the weighted calibration runs. Each repeat contributes a row to the design. |
+| `covariance.minimum_standard_uncertainty_ohms` | The smallest resistance standard uncertainty among those runs, including completed observations. Unselected candidates have no effect. |
+| `moment.factor_reference_temperature_c` | The midpoint from the start of the first positive-priority interval to the end of the last. This can fall in a zero-priority gap. |
+| `moment.kronrod_factor` | The factor for the 31-point Kronrod rule used for the factorized score. |
+| `moment.gauss_factor` | The factor for the embedded 15-point Gauss check on the same accepted subintervals. |
+
+For example, check how much weight the selected runs carry. The first
+design column contains the square root of each run's normalized weight.
+QR preserves its squared length. Continuing the example above,
+all six runs have the same uncertainty, so their weights sum to six.
+
+```python
+import math
+
+score = plan.evidence.selected.score
+covariance = score.covariance
+moment = plan.evidence.moment
+u_min = covariance.minimum_standard_uncertainty_ohms
+assert u_min is not None
+weight_sum = math.fsum((u_min / u) ** 2 for u in score.standard_uncertainties_ohms)
+qr_sum = math.fsum(row[0] ** 2 for row in covariance.scaled_qr_upper)
+assert math.isclose(qr_sum, weight_sum, rel_tol=1e-12)
+print(weight_sum, moment.factor_reference_temperature_c)  # 6.0 50.0
+```
+
+All three factors are immutable upper triangular matrices of size
+`degree + 1`. Their columns follow ascending powers, starting at power zero.
+Check the coordinates before comparing matrices.
+
+- R uses `(T - scaled_temperature_center_c) / scaled_temperature_half_range_c`
+  from the selected runs.
+- Each quadrature factor F uses `T - factor_reference_temperature_c`.
+  The matrix product FᵀF gives that rule's normalized estimate of
+  the sensitivity-weighted moment in these local powers.
+- `covariance_matrix` and `moment_matrix` use `T - reference_temperature_c`
+  at the fitted midpoint. For a fitted range of 0–100 °C with priority
+  only from 0–10 °C, the midpoint is 50 °C and the quadrature factors use 5 °C.
+
+The [factorized score calculation](https://github.com/GregRR/rtd-sensor/blob/main/docs/DESIGN.md#cancellation-and-factorized-prediction-variance)
+shows how to align these bases. Compare the resulting quantities within
+numerical tolerance. Equivalent factors can differ in row signs or rounding.
+
 ## Errors
 
 Invalid scalar inputs and value objects raise `TypeError` or `ValueError`.
