@@ -214,10 +214,17 @@ Acquisition and execution order remain outside the library.
 
 The development branch also supports [portable tabulated models](../portable/README.md#tabulated-models)
 in format version 1 and [binary64 table conformance](CONFORMANCE.md#tabulated-model-conformance)
-with independent C11 verification. Next, perform a deliberate pre-1.0 review
-of the public model, fitting, uncertainty, portable-format, self-heating, and
-calibration-design interfaces. Interfaces found to be provisional should be revised
-or explicitly deferred before the 1.0 compatibility commitment.
+with independent C11 verification. The pre-1.0 review has established a
+[Python API compatibility policy and interface inventory](API_COMPATIBILITY.md)
+covering the public modules, including their installed type information.
+The compatibility commitment begins with 1.0.
+
+Before completing the 0.9.0 review, settle the
+[open classifications](API_COMPATIBILITY.md#decisions-still-open-before-10)
+for planner diagnostics, numerical factors and direct result construction.
+Review any proposed interface changes separately, verify the agreed boundaries
+with focused regressions and complete the external review. Explicitly defer
+any remaining provisional interfaces before the 1.0 commitment.
 
 #### Characteristic compatibility and identifiability promotion gate
 
@@ -267,7 +274,8 @@ An uncertainty-aware API was optional under the promotion criteria.
 Version 1.0 should primarily be a stability release rather than another large
 feature drop. Its release gate should include:
 
-- explicit compatibility/deprecation policy for the public Python APIs;
+- confirmation that the [Python compatibility and deprecation policy](API_COMPATIBILITY.md)
+  and inventory match the release candidate;
 - stable semantics for supported model, fitting, uncertainty, self-heating, and
   calibration-design results;
 - stable commitments for the portable model format and the language-neutral

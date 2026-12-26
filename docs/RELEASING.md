@@ -17,6 +17,15 @@ Before changing release metadata:
 
 - [ ] Confirm the target version.
 - [ ] Review the diff from the previous release tag.
+- [ ] Check changed exports, supported calls, result fields, diagnostic codes,
+      scientific conventions and public types against the
+      [Python API policy and inventory](API_COMPATIBILITY.md). Update the
+      inventory and confirm the release version fits the change.
+- [ ] Document any numerical correction, affected inputs and need to recompute
+      previous results. Check portable and conformance compatibility separately.
+- [ ] For deprecations, check the notice, migration path and warning coverage.
+      From 1.0, verify the two subsequent minor releases and six calendar months
+      of notice before removing an interface in a major release.
 - [ ] Confirm the intended fixes/features/documentation are present.
 - [ ] Confirm intentionally deferred work remains documented as deferred.
 - [ ] Confirm no known release-blocking issue remains.
@@ -81,6 +90,7 @@ the files expected to change:
 
 - [ ] `README.md`
 - [ ] `docs/DESIGN.md`
+- [ ] `docs/API_COMPATIBILITY.md`
 - [ ] `docs/CONFORMANCE.md`
 - [ ] `docs/ROADMAP.md`
 - [ ] `docs/REFERENCES.md`

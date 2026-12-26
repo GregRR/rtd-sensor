@@ -21,6 +21,7 @@ project release and the version in which the current `rtd_sensor` path became
 available. This avoids implying that a modern import path works unchanged on a
 pre-0.4.0 installation.
 
+- [Compatibility and deprecation](compatibility.md)
 - [Built-in sensor modules](builtins.md)
 - [`batch`](batch.md)
 - [`catalog`](catalog.md)

@@ -84,6 +84,7 @@ nav = [
   ] },
   { "API Reference" = [
     { "API home" = "api/index.md" },
+    { "Compatibility and deprecation" = "api/compatibility.md" },
     { "Built-in sensor modules" = "api/builtins.md" },
     { "batch" = "api/batch.md" },
     { "catalog" = "api/catalog.md" },

@@ -13,6 +13,7 @@ copy here.
 ## Engineering and scientific documents
 
 - [Design](https://github.com/GregRR/rtd-sensor/blob/main/docs/DESIGN.md) — architecture, design decisions, boundaries, and implementation rationale.
+- [Python API compatibility](https://github.com/GregRR/rtd-sensor/blob/main/docs/API_COMPATIBILITY.md) — public interface inventory, scientific guarantees and deprecation policy for 1.0.
 - [Roadmap](https://github.com/GregRR/rtd-sensor/blob/main/docs/ROADMAP.md) — completed, planned, and future project work.
 - [Conformance specification](https://github.com/GregRR/rtd-sensor/blob/main/docs/CONFORMANCE.md) — exact language-neutral behavioral contract.
 - [Cross-language implementation guide](https://github.com/GregRR/rtd-sensor/blob/main/docs/CROSS_LANGUAGE_IMPLEMENTATIONS.md) — guidance for independent and constrained implementations.

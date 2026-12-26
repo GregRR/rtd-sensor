@@ -234,6 +234,19 @@ physical operating range.
 
 ## 5. Supported public API
 
+The [Python API compatibility and deprecation policy](API_COMPATIBILITY.md)
+classifies public operations and construction, scientific results, retained
+evidence and implementation details. The 0.9.0 review establishes the
+inventory for the 1.0 commitment. [Open decisions](API_COMPATIBILITY.md#decisions-still-open-before-10)
+remain under review.
+
+Keep calculation results and their evidence together. A public type allows a
+caller to inspect a result or pass it to another operation. Some calculations
+also need state retained by the producing operation. For example, the original
+polynomial fit carries the QR factor used for prediction uncertainty. Rebuilding
+its evidence from the visible fields can lose that state. The inventory
+identifies which constructors are supported for direct application use.
+
 The supported built-in model modules are `rtd_sensor.pt100`, `rtd_sensor.pt500`,
 `rtd_sensor.pt1000`, `rtd_sensor.ni1000`, `rtd_sensor.ni1000_tk5000`, and `rtd_sensor.ni120`. Each
 exposes the same conversion interface:

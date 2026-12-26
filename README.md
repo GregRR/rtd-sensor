@@ -109,6 +109,10 @@ Starting with 0.9.0, the package includes inline type annotations and a
 PEP 561 `py.typed` marker. Type checkers can use the installed API directly
 without a separate stub package.
 
+The [Python API compatibility policy](https://github.com/GregRR/rtd-sensor/blob/main/docs/API_COMPATIBILITY.md)
+lists supported constructors, result types and scientific evidence. Its
+compatibility and deprecation commitments begin with 1.0.
+
 ## Basic usage
 
 ```python
